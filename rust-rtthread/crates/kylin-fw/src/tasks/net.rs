@@ -34,15 +34,17 @@ fn handle_line(line: &str, net: &mut NetPublic) {
                 }
             }
         }
-        Command::Beep => {
+        Command::Beep(ms) => {
             net.rx_commands = net.rx_commands.wrapping_add(1);
-            let _ = DESK_CMD.push(
+            if !DESK_CMD.push(
                 DeskMsg {
-                    cmd: DeskCommand::Beep,
+                    cmd: DeskCommand::RawBeep(ms),
                     reply: false,
                 },
                 Some(100),
-            );
+            ) {
+                net.dropped = net.dropped.wrapping_add(1);
+            }
         }
         Command::Period(s) => {
             net.rx_commands = net.rx_commands.wrapping_add(1);

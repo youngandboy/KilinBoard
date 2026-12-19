@@ -80,6 +80,8 @@ pub struct Desk {
     beep_index: usize,
     beep_active: bool,
     beep_next: u32,
+    raw_beep_active: bool,
+    raw_beep_until: u32,
 }
 
 const BEEP_SHORT: &[u16] = &[120, 0];
@@ -118,6 +120,8 @@ impl Desk {
             beep_index: 0,
             beep_active: false,
             beep_next: 0,
+            raw_beep_active: false,
+            raw_beep_until: 0,
         }
     }
 
@@ -125,10 +129,22 @@ impl Desk {
         unsafe { hw::buzzer_off(); }
         self.beep_active = false;
         self.beep_index = 0;
+        self.raw_beep_active = false;
+        self.raw_beep_until = 0;
+    }
+
+    /* Explicit beep command (web beep button / shell beep), independent of mute. */
+    pub fn beep_raw(&mut self, ms: u32) {
+        let ms = if ms < 1 { 1 } else if ms > 5000 { 5000 } else { ms };
+        let now = time::now_ms();
+        self.beep_stop();
+        self.raw_beep_active = true;
+        self.raw_beep_until = now.wrapping_add(ms);
+        unsafe { hw::buzzer_on(); }
     }
 
     fn beep_start(&mut self, pattern: &'static [u16]) {
-        if self.mute {
+        if self.mute || self.raw_beep_active {
             return;
         }
         self.beep_pattern = pattern;
@@ -138,6 +154,13 @@ impl Desk {
     }
 
     fn beep_tick(&mut self, now: u32) {
+        if self.raw_beep_active {
+            if (now.wrapping_sub(self.raw_beep_until) as i32) >= 0 {
+                unsafe { hw::buzzer_off(); }
+                self.raw_beep_active = false;
+            }
+            return;
+        }
         if !self.beep_active {
             return;
         }

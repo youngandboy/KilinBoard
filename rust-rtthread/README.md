@@ -125,7 +125,9 @@ ota status
 ```
 
 `ps` prints active tasks, effective/base priorities, time slice, scheduler state
-and PSP stack pointers. The buzzer is muted at boot (`mute=1`).
+and PSP stack pointers. The desk alert patterns are muted at boot (`mute=1`);
+`beep <ms>` and the dashboard beep button are explicit test beeps that honor
+the requested duration and sound even while desk alerts are muted.
 
 ## Host and OTA
 

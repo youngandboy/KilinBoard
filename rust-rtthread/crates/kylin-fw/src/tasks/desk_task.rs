@@ -115,6 +115,9 @@ pub extern "C" fn entry(_arg: usize) -> ! {
                 DeskCommand::Beep => {
                     let _ = desk.command("beep", 0);
                 }
+                DeskCommand::RawBeep(ms) => {
+                    desk.beep_raw(ms as u32);
+                }
                 DeskCommand::Test {
                     focus_s,
                     break_s,

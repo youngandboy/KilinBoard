@@ -72,6 +72,7 @@ pub enum DeskCommand {
     Ack,
     Mute(i32),
     Beep,
+    RawBeep(u16),
     Test {
         focus_s: u16,
         break_s: u16,

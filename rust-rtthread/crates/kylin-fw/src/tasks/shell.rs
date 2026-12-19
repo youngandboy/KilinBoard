@@ -171,9 +171,13 @@ fn shell_beep<'a>(tx: &mut Tx<USART1>, args: &mut impl Iterator<Item = &'a str>)
     if ms == 0 || ms > 5000 {
         return;
     }
-    unsafe { hw::buzzer_on(); }
-    time::delay_ms(ms);
-    unsafe { hw::buzzer_off(); }
+    let _ = DESK_CMD.push(
+        DeskMsg {
+            cmd: DeskCommand::RawBeep(ms as u16),
+            reply: false,
+        },
+        Some(100),
+    );
 }
 
 fn shell_sensor(tx: &mut Tx<USART1>) {
