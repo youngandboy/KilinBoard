@@ -1,0 +1,17 @@
+[package]
+name = "kylin-fw"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+cortex-m = "0.7.7"
+cortex-m-rt = "0.7.7"
+panic-halt = "1.0.0"
+stm32f1xx-hal = { version = "0.11.0", features = ["stm32f103", "high"] }
+heapless = "0.8.0"
+nb = "1.1.0"
+embedded-hal = "1.0.0"
+
+[build-dependencies]
