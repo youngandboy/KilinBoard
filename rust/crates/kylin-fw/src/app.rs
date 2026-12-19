@@ -45,6 +45,7 @@ pub struct App {
     key_debounce: [u8; 4],
     last_key_scan: u32,
     last_led: u8,
+    manual_led: Option<u8>,
 
     last_sample: u32,
     last_tx: u32,
@@ -84,6 +85,7 @@ impl App {
             key_debounce: [0; 4],
             last_key_scan: now,
             last_led: 0xFF,
+            manual_led: None,
             last_sample: now,
             last_tx: now,
             last_tick: now,
@@ -126,7 +128,10 @@ impl App {
             }
 
             self.desk.tick(now);
-            let mask = self.desk.led_mask(now);
+            let mask = match self.manual_led {
+                Some(mask) => mask,
+                None => self.desk.led_mask(now),
+            };
             if mask != self.last_led {
                 unsafe { hw::leds_set_mask(mask); }
                 self.last_led = mask;
@@ -190,6 +195,7 @@ impl App {
                 if self.key_debounce[i] >= 3 {
                     stable ^= bit;
                     self.key_debounce[i] = 0;
+                    self.manual_led = None;
                     self.desk.on_key(i as u8, (stable & bit) != 0);
                 }
             } else {
@@ -339,13 +345,10 @@ impl App {
             Command::Led(id, on) => {
                 self.net.rx_commands = self.net.rx_commands.wrapping_add(1);
                 if (0..4).contains(&id) {
-                    let mask = if on != 0 {
-                        self.last_led | (1u8 << id)
-                    } else {
-                        self.last_led & !(1u8 << id)
-                    };
-                    self.last_led = mask;
-                    unsafe { hw::leds_set_mask(mask); }
+                    let base = self.manual_led.unwrap_or(self.last_led & 0x0F);
+                    let bit = 1u8 << id;
+                    let mask = if on != 0 { base | bit } else { base & !bit };
+                    self.set_manual_led(mask);
                 }
             }
             Command::Beep => {
@@ -360,6 +363,7 @@ impl App {
             }
             Command::Desk(action) => {
                 self.net.rx_commands = self.net.rx_commands.wrapping_add(1);
+                let clear_manual = !matches!(&action, DeskAction::Mute(_) | DeskAction::Beep);
                 match action {
                     DeskAction::Mode(v) => {
                         if self.desk.command("mode", v) {
@@ -375,6 +379,9 @@ impl App {
                     DeskAction::Mute(v) => { let _ = self.desk.command("mute", v); }
                     DeskAction::Beep => { let _ = self.desk.command("beep", 0); }
                 }
+                if clear_manual {
+                    self.manual_led = None;
+                }
             }
             _ => {
                 self.net.rx_errors = self.net.rx_errors.wrapping_add(1);
@@ -384,6 +391,18 @@ impl App {
 
     fn desktop_changed(&mut self) {
         self.last_tx = 0;
+    }
+
+    fn apply_led_mask(&mut self, mask: u8) {
+        let mask = mask & 0x0F;
+        self.last_led = mask;
+        unsafe { hw::leds_set_mask(mask); }
+    }
+
+    fn set_manual_led(&mut self, mask: u8) {
+        let mask = mask & 0x0F;
+        self.manual_led = Some(mask);
+        self.apply_led_mask(mask);
     }
 
     fn try_set_cfg(&mut self, key: &str, value: i32) {
@@ -433,21 +452,26 @@ impl App {
 
     fn shell_led<'a>(&mut self, args: &mut impl Iterator<Item = &'a str>) {
         let Some(id_s) = args.next() else {
-            let _ = writeln!(self.tx, "usage: led <0-3> <on|off|toggle>");
+            let _ = writeln!(self.tx, "usage: led <0-3> <on|off|toggle> | led auto");
             return;
         };
+        if id_s == "auto" {
+            self.manual_led = None;
+            let _ = writeln!(self.tx, "led auto");
+            return;
+        }
         let Ok(id) = id_s.parse::<u8>() else { return; };
         let Some(action) = args.next() else { return; };
         if id >= 4 { return; }
         let bit = 1u8 << id;
+        let base = self.manual_led.unwrap_or(self.last_led & 0x0F);
         let mask = match action {
-            "on" => self.last_led | bit,
-            "off" => self.last_led & !bit,
-            "toggle" => self.last_led ^ bit,
+            "on" => base | bit,
+            "off" => base & !bit,
+            "toggle" => base ^ bit,
             _ => return,
         };
-        self.last_led = mask;
-        unsafe { hw::leds_set_mask(mask); }
+        self.set_manual_led(mask);
         let _ = writeln!(self.tx, "led{} mask=0x{:x}", id + 1, mask);
     }
 
@@ -661,6 +685,7 @@ impl App {
 
     fn shell_desk<'a>(&mut self, args: &mut impl Iterator<Item = &'a str>) {
         let sub = args.next().unwrap_or("status");
+        let clear_manual = matches!(sub, "mode" | "start" | "pause" | "reset" | "ack" | "test");
         let mut changed = false;
         match sub {
             "mode" => {
@@ -688,6 +713,7 @@ impl App {
                 let b = args.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(5);
                 let s = args.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(10);
                 self.desk.set_test(f, b, s);
+                self.manual_led = None;
                 let _ = writeln!(self.tx, "desk: test timings set; use 'desk start'");
                 return;
             }
@@ -696,6 +722,9 @@ impl App {
                 let _ = writeln!(self.tx, "usage: desk [status|mode|start|pause|reset|ack|mute|beep|test]");
                 return;
             }
+        }
+        if clear_manual {
+            self.manual_led = None;
         }
         if changed { self.last_tx = 0; }
         let st = self.desk.status();

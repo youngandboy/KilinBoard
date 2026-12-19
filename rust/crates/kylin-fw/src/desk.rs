@@ -72,7 +72,6 @@ pub struct Desk {
     last_motion: u32,
     mode_flash_start: u32,
     mode_flash_until: u32,
-    last_led: u8,
     last_x: i16,
     last_y: i16,
     last_z: i16,
@@ -111,7 +110,6 @@ impl Desk {
             last_motion: now,
             mode_flash_start: 0,
             mode_flash_until: 0,
-            last_led: 0,
             last_x: 0,
             last_y: 0,
             last_z: 0,
@@ -412,11 +410,6 @@ impl Desk {
             }
         }
         self.beep_tick(now);
-        let mask = self.led_mask(now);
-        if mask != self.last_led {
-            unsafe { hw::leds_set_mask(mask); }
-            self.last_led = mask;
-        }
     }
 
     pub fn led_mask(&self, now: u32) -> u8 {

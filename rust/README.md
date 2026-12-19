@@ -72,7 +72,8 @@ Serial console: USART1, PA9/PA10, 115200 8N1.
 help
 version
 reboot
-led <0-3> <on|off|toggle>
+led <0-3> <on|off|toggle>       # manual LED override
+led auto                        # resume desk status LEDs
 key
 beep <ms>                       # explicit manual beep; desk alarm defaults muted
 sensor
@@ -103,6 +104,10 @@ Supported configuration keys:
 
 The buzzer in the desk companion is muted at boot. Use `KEY4` or
 `desk mute 0` when sound is wanted.
+
+Web and shell LED commands hold a manual LED mask so the desk status renderer
+does not immediately overwrite them. The override clears on a physical key
+press, a desk mode/phase control command, or `led auto`.
 
 ## OTA
 
