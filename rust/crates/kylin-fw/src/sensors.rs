@@ -1,5 +1,4 @@
 use core::ptr::addr_of_mut;
-use embedded_hal::i2c::I2c as _;
 use heapless::Vec;
 
 use stm32f1xx_hal::{i2c::I2c, pac::I2C2};
@@ -139,7 +138,6 @@ const ADXL_REG_INTMAP2: u8 = 0x2B;
 const ADXL_REG_FILTER_CTL: u8 = 0x2C;
 const ADXL_REG_POWER_CTL: u8 = 0x2D;
 const ADXL_REG_FIFO_L: u8 = 0x0C;
-const ADXL_REG_STATUS: u8 = 0x0B;
 
 const ADXL_FILTER_2G_100HZ: u8 = 0x03;
 const ADXL_POWER_MEASURE: u8 = 0x02;
@@ -202,15 +200,14 @@ impl Adxl {
     }
 
     fn read_reg(&mut self, reg: u8) -> u8 {
-        let mut value = 0u8;
         unsafe {
             adxl_cs_low();
             spi_xfer(ADXL_READ_REG);
             spi_xfer(reg);
-            value = spi_xfer(0);
+            let value = spi_xfer(0);
             adxl_cs_high();
+            value
         }
-        value
     }
 
     fn write_reg(&mut self, reg: u8, value: u8) {

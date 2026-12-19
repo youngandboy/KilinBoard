@@ -78,9 +78,8 @@ pub enum DeskAction {
 }
 
 pub enum Command {
-    None,
     Led(i32, i32),
-    Beep(i32),
+    Beep,
     Period(i32),
     Desk(DeskAction),
     Unknown,
@@ -150,8 +149,7 @@ pub fn parse_command(line: &str) -> Command {
         return Command::Led(id, on);
     }
     if line.contains("\"beep\":") {
-        let ms = find_int(line, "\"beep\":").unwrap_or(0);
-        return Command::Beep(ms);
+        return Command::Beep;
     }
     if line.contains("\"period\":") {
         let s = find_int(line, "\"period\":").unwrap_or(0);

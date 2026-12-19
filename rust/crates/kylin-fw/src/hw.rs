@@ -4,7 +4,6 @@ use stm32f1xx_hal::pac::interrupt;
 
 pub const RCC_BASE: u32 = 0x4002_1000;
 pub const RCC_APB2ENR: u32 = RCC_BASE + 0x18;
-pub const RCC_APB1ENR: u32 = RCC_BASE + 0x1C;
 pub const RCC_AHBENR: u32 = RCC_BASE + 0x14;
 
 pub const GPIOA_BASE: u32 = 0x4001_0800;
@@ -31,14 +30,12 @@ pub const DMA1_CH2: u32 = DMA1_BASE + 0x1C;
 pub const DMA1_CH3: u32 = DMA1_BASE + 0x30;
 
 pub const FLASH_BASE: u32 = 0x4002_2000;
-pub const FLASH_ACR: u32 = FLASH_BASE + 0x00;
 pub const FLASH_KEYR: u32 = FLASH_BASE + 0x04;
 pub const FLASH_SR: u32 = FLASH_BASE + 0x0C;
 pub const FLASH_CR: u32 = FLASH_BASE + 0x10;
 pub const FLASH_AR: u32 = FLASH_BASE + 0x14;
 
 pub const STORAGE_BASE: u32 = 0x0807_8000;
-pub const STORAGE_SIZE: u32 = 32 * 1024;
 
 #[inline(always)]
 pub unsafe fn rd(addr: u32) -> u32 {

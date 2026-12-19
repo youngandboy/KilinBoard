@@ -123,5 +123,9 @@ resets into the Ymodem bootloader.
 - The app keeps the current feature set: environment, Pomodoro, sedentary
   reminders, ADXL362 calibration/FIFO/DMA/tilt, NDJSON, reconnect/backoff,
   watchdog, persistent settings, OTA request and dashboard commands.
+- USART1 and USART2 use interrupt-driven RX ring buffers, so shell input and
+  ESP8266 downlink `+IPD` commands are preserved across sensor, flash and
+  network operations; incoming commands are not lost while waiting for AT
+  responses.
 - Host-side Ymodem sending uses the `serialport` crate with Linux udev support
   disabled; use the Windows or Linux serial port name appropriate to your host.

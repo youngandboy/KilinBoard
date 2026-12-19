@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -19,7 +20,10 @@ use tokio::{
 
 type Shared = Arc<Mutex<BoardState>>;
 
+static NEXT_CONN: AtomicU64 = AtomicU64::new(1);
+
 struct BoardState {
+    conn_id: u64,
     connected: bool,
     peer: Option<String>,
     last: Option<Value>,
@@ -31,6 +35,7 @@ struct BoardState {
 impl BoardState {
     fn new() -> Self {
         BoardState {
+            conn_id: 0,
             connected: false,
             peer: None,
             last: None,
@@ -50,6 +55,7 @@ fn unix_now() -> f64 {
 
 async fn board_reader(stream: TcpStream, addr: SocketAddr, shared: Shared) {
     let peer = addr.to_string();
+    let conn_id = NEXT_CONN.fetch_add(1, Ordering::Relaxed);
     let (read_half, mut write_half) = stream.into_split();
     let (tx, mut rx) = mpsc::channel::<String>(32);
 
@@ -67,6 +73,7 @@ async fn board_reader(stream: TcpStream, addr: SocketAddr, shared: Shared) {
 
     {
         let mut st = shared.lock().await;
+        st.conn_id = conn_id;
         st.connected = true;
         st.peer = Some(peer.clone());
         st.cmd_tx = Some(tx);
@@ -103,9 +110,11 @@ async fn board_reader(stream: TcpStream, addr: SocketAddr, shared: Shared) {
 
     {
         let mut st = shared.lock().await;
-        st.connected = false;
-        st.peer = None;
-        st.cmd_tx = None;
+        if st.conn_id == conn_id {
+            st.connected = false;
+            st.peer = None;
+            st.cmd_tx = None;
+        }
     }
     println!("[board] disconnected {peer}");
 }

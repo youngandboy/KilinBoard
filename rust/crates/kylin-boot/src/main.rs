@@ -107,7 +107,7 @@ unsafe fn time_init() {
 }
 
 unsafe fn uart_init() {
-    set_bits(RCC_APB2ENR, (1 << 0) | (1 << 2));
+    set_bits(RCC_APB2ENR, (1 << 2) | (1 << 14));
     /* PA9 AF push-pull 50MHz, PA10 floating input. */
     modify_gpio(GPIOA_BASE + 0x04, 0xF << 4, 0xB << 4);
     modify_gpio(GPIOA_BASE + 0x04, 0xF << 8, 0x4 << 8);
@@ -206,7 +206,7 @@ unsafe fn flash_erase_page(addr: u32) -> bool {
     set_bits(FLASH_CR, 1 << 6);
     flash_wait();
     clear_bits(FLASH_CR, 1 << 1);
-    let ok = (rd(FLASH_SR) & 0x34) == 0;
+    let ok = (rd(FLASH_SR) & 0x14) == 0;
     flash_clear();
     flash_lock();
     ok
@@ -227,7 +227,7 @@ unsafe fn flash_program_bytes(addr: u32, bytes: &[u8]) -> bool {
         i += 2;
     }
     clear_bits(FLASH_CR, 1 << 0);
-    let ok = (rd(FLASH_SR) & 0x34) == 0;
+    let ok = (rd(FLASH_SR) & 0x14) == 0;
     flash_clear();
     flash_lock();
     ok
@@ -312,7 +312,7 @@ unsafe fn flash_write_range(base: u32, offset: u32, data: &[u8]) -> bool {
         let used = *core::ptr::addr_of!(PAGE_USED);
         let buf = &mut *core::ptr::addr_of_mut!(PAGE_BUF);
         let mut n = 0usize;
-        while index < data.len() && used + n < PAGE_SIZE {
+        while index + n < data.len() && used + n < PAGE_SIZE {
             buf[used + n] = data[index + n];
             n += 1;
         }

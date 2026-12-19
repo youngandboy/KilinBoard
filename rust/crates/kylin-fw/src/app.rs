@@ -4,7 +4,7 @@ use heapless::{String, Vec};
 use stm32f1xx_hal::{
     i2c::I2c,
     pac::{I2C2, USART1},
-    serial::{Rx, Tx},
+    serial::Tx,
 };
 
 use crate::desk::{Desk, DeskMode};
@@ -15,6 +15,7 @@ use crate::protocol::{self, Command, DeskAction, Telemetry};
 use crate::sensors::{self, Adxl, Xyz};
 use crate::storage;
 use crate::time;
+use crate::uart;
 use crate::watchdog;
 
 #[derive(Default)]
@@ -34,7 +35,6 @@ struct NetStats {
 
 pub struct App {
     tx: Tx<USART1>,
-    rx: Rx<USART1>,
     i2c: I2c<I2C2>,
     adxl: Adxl,
     desk: Desk,
@@ -68,16 +68,15 @@ pub struct App {
 impl App {
     pub fn new(
         tx: Tx<USART1>,
-        rx: Rx<USART1>,
         i2c: I2c<I2C2>,
         esp: Esp,
     ) -> Self {
         let now = time::now_ms();
+        let adxl = Adxl::new();
         App {
             tx,
-            rx,
             i2c,
-            adxl: Adxl::new(),
+            adxl,
             desk: Desk::new(),
             esp,
             shell_line: String::new(),
@@ -201,7 +200,7 @@ impl App {
     }
 
     fn poll_shell(&mut self) {
-        while let Ok(b) = self.rx.read() {
+        while let Some(b) = uart::read1() {
             if b == b'\r' {
                 continue;
             }
@@ -241,6 +240,11 @@ impl App {
                     self.handle_net_line(line);
                 }
             }
+        }
+        if !self.esp.is_connected() {
+            self.wifi_joined = false;
+            self.next_net_retry = now;
+            return;
         }
 
         let cfg = storage::get();
@@ -290,6 +294,9 @@ impl App {
     }
 
     fn send_telemetry(&mut self, now: u32) {
+        if !self.esp.is_connected() {
+            return;
+        }
         let st = self.desk.status();
         let t = Telemetry {
             temp_x10: self.temp_x10,
@@ -330,6 +337,7 @@ impl App {
         let cmd = protocol::parse_command(line);
         match cmd {
             Command::Led(id, on) => {
+                self.net.rx_commands = self.net.rx_commands.wrapping_add(1);
                 if (0..4).contains(&id) {
                     let mask = if on != 0 {
                         self.last_led | (1u8 << id)
@@ -340,15 +348,18 @@ impl App {
                     unsafe { hw::leds_set_mask(mask); }
                 }
             }
-            Command::Beep(_) => {
+            Command::Beep => {
+                self.net.rx_commands = self.net.rx_commands.wrapping_add(1);
                 let _ = self.desk.command("beep", 0);
             }
             Command::Period(s) => {
+                self.net.rx_commands = self.net.rx_commands.wrapping_add(1);
                 if s > 0 && s <= 3600 {
                     self.try_set_cfg("upload_period", s);
                 }
             }
             Command::Desk(action) => {
+                self.net.rx_commands = self.net.rx_commands.wrapping_add(1);
                 match action {
                     DeskAction::Mode(v) => {
                         if self.desk.command("mode", v) {
@@ -573,13 +584,20 @@ impl App {
         let sub = args.next().unwrap_or("show");
         match sub {
             "save" => {
-                if storage::save() { let _ = writeln!(self.tx, "cfg saved"); }
-                else { let _ = writeln!(self.tx, "cfg save failed"); }
+                if storage::save() {
+                    self.wifi_joined = false;
+                    self.next_net_retry = 0;
+                    self.backoff_ms = 1000;
+                    let _ = writeln!(self.tx, "cfg saved");
+                } else {
+                    let _ = writeln!(self.tx, "cfg save failed");
+                }
             }
             "reset" => {
                 let _ = storage::reset();
                 self.wifi_joined = false;
                 self.next_net_retry = 0;
+                self.backoff_ms = 1000;
                 let _ = writeln!(self.tx, "cfg reset to defaults");
                 self.print_cfg();
             }
@@ -587,8 +605,6 @@ impl App {
                 let Some(key) = args.next() else { return; };
                 let Some(value) = args.next() else { return; };
                 if storage::set(key, value) {
-                    self.wifi_joined = false;
-                    self.next_net_retry = 0;
                     let _ = writeln!(self.tx, "cfg set {} = {} (use 'cfg save' to persist)", key,
                         if key == "wifi_pwd" { "******" } else { value });
                 } else {

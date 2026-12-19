@@ -44,7 +44,6 @@ pub enum Comfort {
 pub struct DeskStatus {
     pub mode: u8,
     pub phase: u8,
-    pub running: bool,
     pub mute: bool,
     pub focus_done: u8,
     pub sit_alert: bool,
@@ -126,10 +125,6 @@ impl Desk {
 
     pub fn mode(&self) -> DeskMode {
         self.mode
-    }
-
-    pub fn mute(&self) -> bool {
-        self.mute
     }
 
     pub fn beep_stop(&mut self) {
@@ -470,7 +465,6 @@ impl Desk {
         DeskStatus {
             mode: self.mode as u8,
             phase: self.phase as u8,
-            running: self.running,
             mute: self.mute,
             focus_done: self.focus_done,
             sit_alert: self.sit_alert,

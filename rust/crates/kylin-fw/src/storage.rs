@@ -111,7 +111,7 @@ unsafe fn flash_erase_page(addr: u32) -> bool {
     set_bits(FLASH_CR, 1 << 6);
     flash_wait();
     clear_bits(FLASH_CR, 1 << 1);
-    let ok = (rd(FLASH_SR) & 0x34) == 0;
+    let ok = (rd(FLASH_SR) & 0x14) == 0;
     flash_clear_status();
     flash_lock();
     ok
@@ -133,7 +133,7 @@ unsafe fn flash_program(addr: u32, data: &[u8]) -> bool {
         i += 2;
     }
     clear_bits(FLASH_CR, 1 << 0);
-    let ok = (rd(FLASH_SR) & 0x34) == 0;
+    let ok = (rd(FLASH_SR) & 0x14) == 0;
     flash_clear_status();
     flash_lock();
     ok
@@ -246,8 +246,4 @@ pub fn set_offsets(x: i16, y: i16, z: i16) {
         c.off_y = y;
         c.off_z = z;
     });
-}
-
-pub fn config() -> Config {
-    get()
 }

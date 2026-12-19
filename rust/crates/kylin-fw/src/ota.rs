@@ -49,7 +49,7 @@ unsafe fn erase_page(addr: u32) -> bool {
     set_bits(FLASH_CR, 1 << 6);
     flash_wait();
     clear_bits(FLASH_CR, 1 << 1);
-    let ok = (rd(FLASH_SR) & 0x34) == 0;
+    let ok = (rd(FLASH_SR) & 0x14) == 0;
     wr(FLASH_SR, 0x34);
     set_bits(FLASH_CR, 1 << 7);
     ok
@@ -71,7 +71,7 @@ unsafe fn program(addr: u32, bytes: &[u8]) -> bool {
         i += 2;
     }
     clear_bits(FLASH_CR, 1 << 0);
-    let ok = (rd(FLASH_SR) & 0x34) == 0;
+    let ok = (rd(FLASH_SR) & 0x14) == 0;
     wr(FLASH_SR, 0x34);
     set_bits(FLASH_CR, 1 << 7);
     ok

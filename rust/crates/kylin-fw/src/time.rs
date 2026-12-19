@@ -31,6 +31,7 @@ pub fn elapsed_ms(start: u32) -> u32 {
 pub fn delay_ms(ms: u32) {
     let start = now_ms();
     while elapsed_ms(start) < ms {
+        crate::watchdog::feed();
         cortex_m::asm::wfi();
     }
 }
@@ -38,9 +39,4 @@ pub fn delay_ms(ms: u32) {
 #[inline]
 pub fn delay_us(us: u32) {
     cortex_m::asm::delay(us.saturating_mul(72));
-}
-
-#[inline]
-pub fn delay_500us() {
-    cortex_m::asm::delay(36_000);
 }
