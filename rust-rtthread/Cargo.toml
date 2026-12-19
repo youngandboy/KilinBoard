@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/kylin-rtos",
+    "crates/kylin-fw",
+    "crates/kylin-boot",
+    "crates/kylin-host",
+    "crates/kylin-ota",
+]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = false

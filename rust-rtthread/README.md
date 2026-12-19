@@ -1,0 +1,131 @@
+# kyLin-V3.1 Rust RT-Thread-style firmware
+
+This is an independent Rust workspace that reimplements the C/RT-Thread
+application in `../rtthread/` with a real multi-task kernel and IPC layer.
+The original C/RT-Thread tree is untouched.
+
+## Workspace
+
+```text
+rust-rtthread/
+├─ crates/kylin-rtos/    # cooperative priority RTOS: tasks, PendSV switch, IPC
+├─ crates/kylin-fw/      # RT-Thread-style application (tasks + services)
+├─ crates/kylin-boot/    # Rust Ymodem OTA bootloader
+├─ crates/kylin-host/    # Rust TCP collector + dashboard HTTP server
+└─ crates/kylin-ota/     # Rust OTA pack/verify/send CLI
+```
+
+The application uses the same flash layout and persistent configuration format
+as the existing Rust/C projects:
+
+```text
+0x08000000  bootloader (16 KB: code 14 KB + OTA metadata page at 0x08003800)
+0x08004000  app (232 KB)
+0x0803E000  OTA download slot (232 KB)
+0x08078000  persistent configuration (32 KB)
+```
+
+## Kernel (`kylin-rtos`)
+
+- Cortex-M3 tasks with separate PSP stacks and saved `r4-r11` + hardware
+  exception frames; PendSV performs the actual context switch.
+- Cooperative priority scheduler with round-robin among equal priorities.
+  Tasks yield on blocking calls (`sleep_ms`, semaphore, message queue, event,
+  mutex) and can also call `yield_now()` explicitly. SysTick only advances time
+  and wakes timed-out tasks; it does not preempt a busy task.
+- Synchronization primitives:
+  - `Semaphore` (counter + priority wakeup)
+  - `MessageQueue<T, N>` (fixed-capacity, blocking push/pop with timeouts)
+  - `EventGroup` (wait-all bits, optional clear)
+  - `Mutex<T>` (blocking lock with RAII guard)
+- Built-in idle task, periodic tick, and diagnostic `ps` command support.
+- No heap allocation.
+
+## Application tasks (`kylin-fw`)
+
+| Task | Priority | Owner / responsibility |
+| --- | --- | --- |
+| `supervisor` | 2 | Waits on sensor health events; feeds the independent watchdog only when healthy |
+| `sensor` | 3 | Owns I2C/ADC/ADXL362/AT24; samples once per second; serves shell sensor requests over `SENSOR_REQ`/`SENSOR_RESP` |
+| `desk` | 3 | Owns desk state machine, manual LED override, keys, buzzer/LED rendering; serves `DESK_CMD`/`DESK_REPLY`; publishes `DESK_PUBLIC` |
+| `net` | 4 | Owns ESP8266; reconnects, sends NDJSON telemetry, receives commands; publishes `NET_PUBLIC`; config reload via `NET_RECFG` |
+| `shell` | 4 | Owns USART1 console and msh-style commands; converts commands into IPC requests |
+| `idle` | 255 | `wfi` + yield loop |
+
+Sensor, desk and network state are shared through `Mutex<T>` snapshots;
+commands are delivered by message queues, mirroring the RT-Thread service/task
+architecture. Web and shell LED commands keep a manual mask until a key press,
+a desk mode/action command, or `led auto`.
+
+## Build
+
+```bash
+source "$HOME/.cargo/env"
+cd firmware/rust-rtthread
+
+cargo build -p kylin-rtos -p kylin-fw --release --target thumbv7m-none-eabi
+cargo build -p kylin-boot --release --target thumbv7m-none-eabi
+cargo build -p kylin-host -p kylin-ota --release
+```
+
+Build `kylin-boot` in its own invocation so workspace feature unification does
+not change its vector table. `kylin-fw` links at `0x08004000` and relies on the
+bootloader to set `VTOR`.
+
+## Flash and run
+
+```bash
+arm-none-eabi-objcopy -O ihex target/thumbv7m-none-eabi/release/kylin-fw   target/kylin-fw.hex
+arm-none-eabi-objcopy -O ihex target/thumbv7m-none-eabi/release/kylin-boot target/kylin-boot.hex
+arm-none-eabi-objcopy -O binary target/thumbv7m-none-eabi/release/kylin-fw target/kylin-fw.bin
+```
+
+Flash the bootloader at `0x08000000` if needed and the app at `0x08004000`
+using ST-LINK. The existing Rust bootloader and configuration/ADXL calibration
+data remain compatible.
+
+## Shell (`msh >`)
+
+USART1, PA9/PA10, 115200 8N1:
+
+```text
+help
+version
+ps
+reboot
+led <0-3> <on|off|toggle>
+led auto
+key
+beep <ms>                       # explicit manual beep only; desk defaults muted
+sensor
+i2c scan
+at24 read <addr> <len>
+at24 write <addr> <byte...>
+adxl [read|id|cal|reset|irq|fifo]
+cfg
+cfg set <key> <value>
+cfg save
+cfg reset
+net stat
+desk
+desk mode env|pomo|sit
+desk start|pause|reset|ack|mute|beep|test
+desk test <focus_s> <break_s> <sit_s>
+ota
+ota status
+```
+
+`ps` prints active tasks, priorities, scheduler states and PSP stack pointers.
+The buzzer is muted at boot (`mute=1`).
+
+## Host and OTA
+
+```bash
+cargo run -p kylin-host --release
+cargo run -p kylin-ota --release -- pack target/kylin-fw.bin -o rtthread.ota --version 0x10
+cargo run -p kylin-ota --release -- verify rtthread.ota
+cargo run -p kylin-ota --release -- send COM3 rtthread.ota
+```
+
+Host TCP is `9000`, Dashboard/HTTP is `8080`, and the protocol/OTA container
+are identical to the existing Rust project.
