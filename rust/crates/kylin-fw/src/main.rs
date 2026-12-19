@@ -47,6 +47,7 @@ fn main() -> ! {
     let gpiob = dp.GPIOB.split(&mut rcc);
     unsafe {
         hw::board_gpio_init();
+        hw::adxl_int_init();
         sensors::light_init();
     }
 

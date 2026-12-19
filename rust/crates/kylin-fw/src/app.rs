@@ -548,7 +548,8 @@ impl App {
                 let _ = writeln!(self.tx, "adxl: calibration cleared");
             }
             "irq" => {
-                let _ = writeln!(self.tx, "adxl: INT1 data-ready count=0, INT2 FIFO-ready count=0");
+                let (i1, i2) = hw::adxl_irq_counts();
+                let _ = writeln!(self.tx, "adxl: INT1 data-ready count={}, INT2 FIFO-ready count={}", i1, i2);
             }
             "fifo" => {
                 let mut samples: Vec<Xyz, 16> = Vec::new();

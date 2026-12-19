@@ -1,4 +1,6 @@
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicU32, Ordering};
+use stm32f1xx_hal::pac::interrupt;
 
 pub const RCC_BASE: u32 = 0x4002_1000;
 pub const RCC_APB2ENR: u32 = RCC_BASE + 0x18;
@@ -11,6 +13,12 @@ pub const GPIOC_BASE: u32 = 0x4001_1000;
 pub const GPIOD_BASE: u32 = 0x4001_1400;
 
 pub const AFIO_MAPR: u32 = 0x4001_0004;
+pub const AFIO_EXTICR1: u32 = 0x4001_0008;
+pub const AFIO_EXTICR3: u32 = 0x4001_0010;
+pub const EXTI_IMR: u32 = 0x4001_0400;
+pub const EXTI_RTSR: u32 = 0x4001_0408;
+pub const EXTI_PR: u32 = 0x4001_0414;
+pub const NVIC_ISER0: u32 = 0xE000_E100;
 pub const SPI1_BASE: u32 = 0x4001_3000;
 pub const SPI1_DR: u32 = SPI1_BASE + 0x0C;
 pub const SPI1_SR: u32 = SPI1_BASE + 0x08;
@@ -212,4 +220,47 @@ pub unsafe fn adxl_cs_low() {
 #[inline]
 pub unsafe fn adxl_cs_high() {
     gpio_set(ADXL_CS_PORT, ADXL_CS_PIN, true);
+}
+
+static ADXL_INT1_COUNT: AtomicU32 = AtomicU32::new(0);
+static ADXL_INT2_COUNT: AtomicU32 = AtomicU32::new(0);
+
+#[interrupt]
+fn EXTI0() {
+    unsafe {
+        wr(EXTI_PR, 1 << 0);
+    }
+    ADXL_INT1_COUNT.fetch_add(1, Ordering::Relaxed);
+}
+
+#[interrupt]
+fn EXTI9_5() {
+    unsafe {
+        wr(EXTI_PR, 1 << 8);
+    }
+    ADXL_INT2_COUNT.fetch_add(1, Ordering::Relaxed);
+}
+
+#[inline]
+pub unsafe fn adxl_int_init() {
+    /* PB0 = EXTI0 / INT1, PA8 = EXTI8 / INT2, rising edge, pull-down. */
+    set_bits(RCC_APB2ENR, 1 << 0);
+    modify(AFIO_EXTICR1, 0xF, 0x1); /* EXTI0 <- PB */
+    modify(AFIO_EXTICR3, 0xF, 0x0); /* EXTI8 <- PA */
+    gpio_set_mode(GPIOB_BASE, 0, 0x8);
+    gpio_set(GPIOB_BASE, 0, false);
+    gpio_set_mode(GPIOA_BASE, 8, 0x8);
+    gpio_set(GPIOA_BASE, 8, false);
+    wr(EXTI_PR, (1 << 0) | (1 << 8));
+    set_bits(EXTI_IMR, (1 << 0) | (1 << 8));
+    set_bits(EXTI_RTSR, (1 << 0) | (1 << 8));
+    set_bits(NVIC_ISER0, (1 << 6) | (1 << 23));
+}
+
+#[inline]
+pub fn adxl_irq_counts() -> (u32, u32) {
+    (
+        ADXL_INT1_COUNT.load(Ordering::Relaxed),
+        ADXL_INT2_COUNT.load(Ordering::Relaxed),
+    )
 }

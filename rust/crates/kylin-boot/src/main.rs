@@ -392,14 +392,6 @@ unsafe fn ym_parse_size(packet: &[u8]) -> u32 {
     value
 }
 
-unsafe fn wait_c(ms: u32) -> bool {
-    let start = now();
-    while elapsed(start) < ms {
-        if getc(50) == Some(YM_C) { return true; }
-    }
-    false
-}
-
 enum YmPacket { Packet(usize, u8), Eot, Cancel, Timeout }
 
 unsafe fn ym_read_packet(buf: &mut [u8; 1024]) -> YmPacket {
