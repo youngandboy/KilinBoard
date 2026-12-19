@@ -2,6 +2,8 @@ use core::mem::size_of;
 use core::ptr::{addr_of, addr_of_mut};
 use core::slice;
 
+use kylin_rtos::Mutex;
+
 use crate::hw::*;
 
 const MAGIC: u32 = 0x4B59_4C46; // "KYLF"
@@ -26,6 +28,7 @@ pub struct Config {
 }
 
 static mut CONFIG: Config = Config::defaults();
+static STORAGE_LOCK: Mutex<()> = Mutex::new(());
 
 impl Config {
     pub const fn defaults() -> Self {
@@ -151,6 +154,7 @@ fn load_from_flash() -> Option<Config> {
 }
 
 pub fn init() {
+    let _guard = STORAGE_LOCK.lock();
     let loaded = load_from_flash().unwrap_or_else(Config::defaults);
     unsafe {
         *addr_of_mut!(CONFIG) = loaded;
@@ -158,6 +162,7 @@ pub fn init() {
 }
 
 pub fn get() -> Config {
+    let _guard = STORAGE_LOCK.lock();
     unsafe { *addr_of!(CONFIG) }
 }
 
@@ -176,6 +181,7 @@ fn update<F: FnOnce(&mut Config)>(f: F) {
 }
 
 pub fn save() -> bool {
+    let _guard = STORAGE_LOCK.lock();
     let mut cfg = get();
     cfg.magic = MAGIC;
     cfg.version = VERSION;
@@ -191,6 +197,7 @@ pub fn save() -> bool {
 }
 
 pub fn reset() -> bool {
+    let _guard = STORAGE_LOCK.lock();
     let d = Config::defaults();
     unsafe {
         *addr_of_mut!(CONFIG) = d;
@@ -208,6 +215,7 @@ fn set_fixed(dst: &mut [u8], value: &str) {
 }
 
 pub fn set(key: &str, value: &str) -> bool {
+    let _guard = STORAGE_LOCK.lock();
     let mut ok = true;
     update(|c| match key {
         "wifi_ssid" => set_fixed(&mut c.ssid, value),
@@ -241,6 +249,7 @@ pub fn set(key: &str, value: &str) -> bool {
 }
 
 pub fn set_offsets(x: i16, y: i16, z: i16) {
+    let _guard = STORAGE_LOCK.lock();
     update(|c| {
         c.off_x = x;
         c.off_y = y;

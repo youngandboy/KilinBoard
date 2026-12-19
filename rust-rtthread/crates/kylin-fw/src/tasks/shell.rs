@@ -479,8 +479,8 @@ fn handle_command(tx: &mut Tx<USART1>, line: &str) {
                     };
                     let _ = writeln!(
                         tx,
-                        "  {:<10} prio={} state={} sp=0x{:08x}",
-                        t.name, t.priority, state, t.sp
+                        "  {:<10} prio={} base={} slice={} state={} sp=0x{:08x}",
+                        t.name, t.priority, t.base_priority, t.slice, state, t.sp
                     );
                 }
             }

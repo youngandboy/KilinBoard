@@ -8,7 +8,7 @@ The original C/RT-Thread tree is untouched.
 
 ```text
 rust-rtthread/
-├─ crates/kylin-rtos/    # cooperative priority RTOS: tasks, PendSV switch, IPC
+├─ crates/kylin-rtos/    # preemptive priority RTOS: tasks, PendSV, time slice, IPC, PI mutex
 ├─ crates/kylin-fw/      # RT-Thread-style application (tasks + services)
 ├─ crates/kylin-boot/    # Rust Ymodem OTA bootloader
 ├─ crates/kylin-host/    # Rust TCP collector + dashboard HTTP server
@@ -29,16 +29,23 @@ as the existing Rust/C projects:
 
 - Cortex-M3 tasks with separate PSP stacks and saved `r4-r11` + hardware
   exception frames; PendSV performs the actual context switch.
-- Cooperative priority scheduler with round-robin among equal priorities.
-  Tasks yield on blocking calls (`sleep_ms`, semaphore, message queue, event,
-  mutex) and can also call `yield_now()` explicitly. SysTick only advances time
-  and wakes timed-out tasks; it does not preempt a busy task.
+- Preemptive fixed-priority scheduler with round-robin time slicing among equal
+  priorities (`TIME_SLICE_TICKS = 10 ms` at 1 kHz SysTick). Lower numeric value
+  is higher priority.
+- SysTick preempts Thread mode tasks, wakes timed-out tasks, and rotates equal
+  priority tasks when a time slice expires. SysTick and PendSV share the lowest
+  exception priority so a tick cannot interrupt a context switch in progress.
+- IPC wakeups immediately preempt the current task if the woken task has higher
+  priority. Blocking calls (`sleep_ms`, semaphore, message queue, event, mutex)
+  still yield the CPU until the wait condition is satisfied.
 - Synchronization primitives:
   - `Semaphore` (counter + priority wakeup)
   - `MessageQueue<T, N>` (fixed-capacity, blocking push/pop with timeouts)
   - `EventGroup` (wait-all bits, optional clear)
-  - `Mutex<T>` (blocking lock with RAII guard)
-- Built-in idle task, periodic tick, and diagnostic `ps` command support.
+  - `Mutex<T>` (recursive lock with RAII guard, blocking lock/timeout and
+    transitive priority inheritance across nested mutex waits)
+- Built-in idle task (priority 255, selectable when all other tasks block),
+  periodic tick, and diagnostic `ps` command support.
 - No heap allocation.
 
 ## Application tasks (`kylin-fw`)
@@ -53,7 +60,9 @@ as the existing Rust/C projects:
 | `idle` | 255 | `wfi` + yield loop |
 
 Sensor, desk and network state are shared through `Mutex<T>` snapshots;
-commands are delivered by message queues, mirroring the RT-Thread service/task
+persistent configuration is protected by a recursive priority-inheriting
+`Mutex<()>` in `storage.rs` because tasks may now be preempted at any point.
+Commands are delivered by message queues, mirroring the RT-Thread service/task
 architecture. Web and shell LED commands keep a manual mask until a key press,
 a desk mode/action command, or `led auto`.
 
@@ -115,8 +124,8 @@ ota
 ota status
 ```
 
-`ps` prints active tasks, priorities, scheduler states and PSP stack pointers.
-The buzzer is muted at boot (`mute=1`).
+`ps` prints active tasks, effective/base priorities, time slice, scheduler state
+and PSP stack pointers. The buzzer is muted at boot (`mute=1`).
 
 ## Host and OTA
 
