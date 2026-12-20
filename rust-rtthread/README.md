@@ -158,8 +158,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -Host
 # full board regression (ST-LINK + COM3 + 115200 8N1)
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000019
 
-# full board regression plus a short soak sample (optional)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000019 -SoakMinutes 5 -SoakIntervalSeconds 10
+# full board regression plus telemetry fragmentation test and a soak sample
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000019 -TestTelemetryRx -SoakMinutes 5 -SoakIntervalSeconds 10
 ```
 
 Useful options:
@@ -167,6 +167,12 @@ Useful options:
 - `-TcpTestHost <ip>`: override auto-detected local IPv4 address for `net tcp`.
 - `-SkipNetTcp`: skip the real TCP transaction tests.
 - `-SkipOtaNegative`: skip the corrupted-image OTA rejection test.
+- `-TestTelemetryRx`: opt-in normal telemetry path test. Temporarily points the
+  board at a local fake telemetry server, sends a fragmented JSON command, two
+  coalesced commands, an oversized 600-byte line and one valid command, asserts
+  `rx_commands +4` and `rx_errors +1`, then restores the original server
+  target from `cfg` and verifies reconnect. `-TelemetryTestPort` selects the
+  temporary listening port (default 19003).
 - `-SoakMinutes <minutes>` / `-SoakIntervalSeconds <seconds>`: periodic `ps`
   and `net stat` sampling, stack watermarks, no-`OVERFLOW` check and `soak.csv`
   / `soak-summary.txt` output.

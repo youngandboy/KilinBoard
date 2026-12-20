@@ -8,6 +8,8 @@ param(
     [int]$TcpTestPort = 19001,
     [switch]$SkipNetTcp,
     [switch]$SkipOtaNegative,
+    [switch]$TestTelemetryRx,
+    [int]$TelemetryTestPort = 19003,
     [double]$SoakMinutes = 0,
     [int]$SoakIntervalSeconds = 10,
     [switch]$HostOnly,
@@ -128,6 +130,198 @@ public static class KylinTcpResponder
         catch
         {
         }
+    }
+}
+'@
+
+$telemetryCs = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+
+public static class KylinTelemetryServer
+{
+    private static TcpListener listener;
+    private static Thread worker;
+    private static TcpClient activeClient;
+    private static volatile bool stopFlag;
+    private static volatile bool ready;
+    private static volatile bool sendRequested;
+    private static volatile bool sentDone;
+    private static volatile bool errorFlag;
+    private static string failure = "";
+
+    public static void Start(int port)
+    {
+        stopFlag = false;
+        ready = false;
+        sendRequested = false;
+        sentDone = false;
+        errorFlag = false;
+        failure = "";
+        listener = new TcpListener(IPAddress.Any, port);
+        listener.Start();
+        worker = new Thread(Run);
+        worker.IsBackground = true;
+        worker.Start();
+    }
+
+    private static void SendAll(NetworkStream stream, string text)
+    {
+        byte[] bytes = Encoding.ASCII.GetBytes(text);
+        stream.Write(bytes, 0, bytes.Length);
+        stream.Flush();
+    }
+
+    private static void Run()
+    {
+        try
+        {
+            using (TcpClient client = listener.AcceptTcpClient())
+            {
+                activeClient = client;
+                client.ReceiveTimeout = 200;
+                using (NetworkStream stream = client.GetStream())
+                {
+                    byte[] buf = new byte[512];
+                    StringBuilder rx = new StringBuilder();
+                    Stopwatch sw = Stopwatch.StartNew();
+                    while (!stopFlag && sw.ElapsedMilliseconds < 12000)
+                    {
+                        try
+                        {
+                            int n = stream.Read(buf, 0, buf.Length);
+                            if (n <= 0)
+                            {
+                                break;
+                            }
+                            rx.Append(Encoding.ASCII.GetString(buf, 0, n));
+                            if (rx.ToString().IndexOf("\n", StringComparison.Ordinal) >= 0)
+                            {
+                                break;
+                            }
+                        }
+                        catch (IOException)
+                        {
+                        }
+                    }
+                    if (stopFlag)
+                    {
+                        return;
+                    }
+                    if (rx.ToString().IndexOf("\n", StringComparison.Ordinal) < 0)
+                    {
+                        failure = "no telemetry line received from board";
+                        errorFlag = true;
+                        return;
+                    }
+                    ready = true;
+                    while (!stopFlag && !sendRequested)
+                    {
+                        Thread.Sleep(10);
+                    }
+                    if (stopFlag)
+                    {
+                        return;
+                    }
+                    Thread.Sleep(100);
+
+                    string frag = "{\"t\":\"c\",\"led\":0,\"on\":0}\n";
+                    int part = frag.Length / 3;
+                    SendAll(stream, frag.Substring(0, part));
+                    Thread.Sleep(40);
+                    SendAll(stream, frag.Substring(part, part));
+                    Thread.Sleep(40);
+                    SendAll(stream, frag.Substring(part * 2));
+                    Thread.Sleep(150);
+
+                    SendAll(stream, "{\"t\":\"c\",\"led\":0,\"on\":0}\n{\"t\":\"c\",\"led\":1,\"on\":0}\n");
+                    Thread.Sleep(150);
+
+                    SendAll(stream, new string('A', 600) + "\n");
+                    Thread.Sleep(100);
+
+                    SendAll(stream, "{\"t\":\"c\",\"led\":2,\"on\":0}\n");
+                    sentDone = true;
+
+                    while (!stopFlag)
+                    {
+                        try
+                        {
+                            int n = stream.Read(buf, 0, buf.Length);
+                            if (n <= 0)
+                            {
+                                break;
+                            }
+                        }
+                        catch (IOException)
+                        {
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!stopFlag)
+            {
+                failure = ex.Message;
+                errorFlag = true;
+            }
+        }
+        finally
+        {
+            try { listener.Stop(); } catch { }
+            try { if (activeClient != null) activeClient.Close(); } catch { }
+        }
+    }
+
+    public static void WaitReady(int timeoutMs)
+    {
+        Stopwatch sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (errorFlag)
+            {
+                throw new Exception("telemetry server failed: " + failure);
+            }
+            if (ready)
+            {
+                return;
+            }
+            Thread.Sleep(20);
+        }
+        throw new Exception("telemetry server timeout waiting for board connection");
+    }
+
+    public static void SendAndWait(int timeoutMs)
+    {
+        sendRequested = true;
+        Stopwatch sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (errorFlag)
+            {
+                throw new Exception("telemetry server failed: " + failure);
+            }
+            if (sentDone)
+            {
+                return;
+            }
+            Thread.Sleep(20);
+        }
+        throw new Exception("telemetry server timeout sending commands");
+    }
+
+    public static void Stop()
+    {
+        stopFlag = true;
+        try { if (listener != null) listener.Stop(); } catch { }
+        try { if (activeClient != null) activeClient.Close(); } catch { }
     }
 }
 '@
@@ -569,6 +763,129 @@ function Get-LocalLanIPv4 {
     throw "unable to determine local IPv4 address; pass -TcpTestHost"
 }
 
+function Set-BoardServerTarget {
+    param(
+        [string]$ServerHost,
+        [int]$ServerPort
+    )
+    $r1 = Invoke-SerialCommand -Command "cfg set srv_host $ServerHost" -TimeoutMs 3000
+    if ($r1 -notmatch 'cfg set srv_host =') {
+        throw "cfg set srv_host failed"
+    }
+    $r2 = Invoke-SerialCommand -Command "cfg set srv_port $ServerPort" -TimeoutMs 3000
+    if ($r2 -notmatch 'cfg set srv_port =') {
+        throw "cfg set srv_port failed"
+    }
+    $r3 = Invoke-SerialCommand -Command "cfg save" -TimeoutMs 5000
+    if ($r3 -notmatch 'cfg saved') {
+        throw "cfg save failed"
+    }
+}
+
+function Invoke-BoardTelemetryRxTest {
+    if (-not $TestTelemetryRx) {
+        Write-Stage "skip telemetry RX fragmentation test (use -TestTelemetryRx)"
+        return
+    }
+    $hostAddr = $TcpTestHost
+    if ([string]::IsNullOrWhiteSpace($hostAddr)) {
+        $hostAddr = Get-LocalLanIPv4
+    }
+    $testPort = $TelemetryTestPort
+    Write-Stage "telemetry RX fragmentation test via ${hostAddr}:$testPort"
+    if (-not ('KylinTelemetryServer' -as [type])) {
+        Add-Type -TypeDefinition $telemetryCs
+    }
+
+    $cfgOut = Invoke-SerialCommand -Command "cfg" -TimeoutMs 3000
+    $hostMatch = [regex]::Match($cfgOut, '(?m)^srv_host\s+:\s*(.+?)\r?$')
+    $portMatch = [regex]::Match($cfgOut, '(?m)^srv_port\s+:\s*(\d+)\r?$')
+    if (-not $hostMatch.Success -or -not $portMatch.Success) {
+        throw "telemetry RX test: failed to read current server target"
+    }
+    $origHost = $hostMatch.Groups[1].Value.Trim()
+    $origPort = [int]$portMatch.Groups[1].Value
+    $before = Invoke-SerialCommand -Command "net stat" -TimeoutMs 3000
+    $origConnected = $before -match 'socket=connected'
+
+    $restored = $false
+    $logLines = @(
+        "original_target=${origHost}:$origPort",
+        "test_target=${hostAddr}:$testPort"
+    )
+    try {
+        [KylinTelemetryServer]::Start($testPort)
+        Set-BoardServerTarget -ServerHost $hostAddr -ServerPort $testPort
+        [KylinTelemetryServer]::WaitReady(30000)
+
+        $statBefore = Invoke-SerialCommand -Command "net stat" -TimeoutMs 3000
+        $mBefore = [regex]::Match($statBefore, 'rx: packets=(\d+) commands=(\d+) errors=(\d+)')
+        if (-not $mBefore.Success) {
+            throw "telemetry RX test: malformed baseline net stat"
+        }
+        $p0 = [int]$mBefore.Groups[1].Value
+        $c0 = [int]$mBefore.Groups[2].Value
+        $e0 = [int]$mBefore.Groups[3].Value
+
+        [KylinTelemetryServer]::SendAndWait(5000)
+        Start-Sleep -Milliseconds 500
+
+        $statAfter = Invoke-SerialCommand -Command "net stat" -TimeoutMs 3000
+        $mAfter = [regex]::Match($statAfter, 'rx: packets=(\d+) commands=(\d+) errors=(\d+)')
+        if (-not $mAfter.Success) {
+            throw "telemetry RX test: malformed final net stat"
+        }
+        $p1 = [int]$mAfter.Groups[1].Value
+        $c1 = [int]$mAfter.Groups[2].Value
+        $e1 = [int]$mAfter.Groups[3].Value
+
+        $logLines += "--- baseline net stat ---"
+        $logLines += ($statBefore -split "`r?`n")
+        $logLines += "--- after fragmented/coalesced/oversize commands ---"
+        $logLines += ($statAfter -split "`r?`n")
+        $logLines += "delta_packets=$($p1 - $p0) delta_commands=$($c1 - $c0) delta_errors=$($e1 - $e0)"
+        if (($p1 - $p0) -lt 1) {
+            throw "telemetry RX test: no inbound IPD packets observed"
+        }
+        if (($c1 - $c0) -ne 4) {
+            throw "telemetry RX test: expected 4 commands, got $($c1 - $c0)"
+        }
+        if (($e1 - $e0) -ne 1) {
+            throw "telemetry RX test: expected 1 error from oversized line, got $($e1 - $e0)"
+        }
+        Write-Host "  fragmented=1 coalesced=2 oversized_line=1 valid=1 -> commands +4, errors +1"
+    } finally {
+        [KylinTelemetryServer]::Stop()
+        try {
+            Set-BoardServerTarget -ServerHost $origHost -ServerPort $origPort
+            $restored = $true
+        } catch {
+            Write-Host "  WARN: failed to restore server target: $($_.Exception.Message)"
+        }
+        Set-Content -Path (Join-Path $LogDir "serial-telemetry-rx.log") -Value ($logLines -join "`r`n") -Encoding UTF8
+    }
+    if (-not $restored) {
+        throw "telemetry RX test: original server target restore failed"
+    }
+    $null = Invoke-SerialCommand -Command "led auto" -TimeoutMs 3000
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $statOut = ""
+    do {
+        $statOut = Invoke-SerialCommand -Command "net stat" -TimeoutMs 3000
+        if ($statOut -match 'net stat: link=up' -and (-not $origConnected -or $statOut -match 'socket=connected')) {
+            break
+        }
+        Start-Sleep -Milliseconds 500
+    } while ($sw.ElapsedMilliseconds -lt 15000)
+    if ($statOut -notmatch 'net stat: link=up') {
+        throw "telemetry RX test: WiFi link did not recover after restore"
+    }
+    if ($origConnected -and $statOut -notmatch 'socket=connected') {
+        throw "telemetry RX test: reconnect to original server failed"
+    }
+    Write-Host "  server target restored and telemetry reconnected"
+}
+
 function Invoke-BoardNetTcpTest {
     if ($SkipNetTcp) {
         Write-Stage "skip net tcp loopback (-SkipNetTcp)"
@@ -860,9 +1177,11 @@ try {
 
     Invoke-BoardOtaNegative -OtaPath $otaPath -ExpectedVersionHex $verHex
     Invoke-BoardNetTcpTest
+    Invoke-BoardTelemetryRxTest
     Invoke-BoardSoak
     $netTcpResult = if ($SkipNetTcp) { "skipped" } else { "pass" }
     $otaNegResult = if ($SkipOtaNegative) { "skipped" } else { "pass" }
+    $telemetryRxResult = if ($TestTelemetryRx) { "pass" } else { "skipped" }
     $summaryLines = @(
         "result=PASS",
         "mode=board",
@@ -871,6 +1190,7 @@ try {
         "default_tasks=$taskCount",
         "ota_negative=$otaNegResult",
         "net_tcp=$netTcpResult",
+        "telemetry_rx=$telemetryRxResult",
         "soak_minutes=$SoakMinutes"
     )
     if ($SoakMinutes -gt 0) {
