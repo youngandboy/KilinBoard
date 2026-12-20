@@ -48,7 +48,11 @@ as the existing Rust/C projects:
   periodic tick, and diagnostic `ps` command support.
 - Static stack high-water tracking: every task stack is filled with a known
   pattern at boot; `ps` reports `stack_free`, `stack_used`, and an `OVERFLOW`
-  marker when the 32-byte guard area is touched.
+  marker when the 32-byte guard area is touched. The supervisor treats a
+  touched guard as a fatal health fault and stops feeding IWDG.
+- Fair round-robin bookkeeping preserves remaining slice across higher-priority
+  preemption and uses a per-task start stamp so a busy higher-priority peer
+  cannot repeatedly starve another equal-priority task.
 - No heap allocation; task table is sized for the 6 active tasks
   (`MAX_TASKS = 6`).
 
@@ -93,6 +97,19 @@ machine/raw beep) is tested on the host without hardware:
 ```bash
 cargo test -p kylin-fw-tests
 ```
+
+### Optional on-board kernel/IPC self-test
+
+The default firmware stays at 6 task slots. A dedicated build enables five
+extra helper tasks and the `selftest` shell command (primitives, blocking queue
+stress, priority inheritance/preemption, equal-priority time slicing):
+
+```bash
+cargo build --release -p kylin-fw --target thumbv7m-none-eabi --features selftest
+# flash target/thumbv7m-none-eabi/release/kylin-fw, then send: selftest
+```
+
+Expected output: `selftest: PASS (primitives=1 ipc=1 priority_inherit=1 time_slice=1 ...)`.
 
 ## Flash and run
 

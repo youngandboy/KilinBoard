@@ -179,6 +179,7 @@ impl<T> Mutex<T> {
                 w.wait_mutex = 0;
                 w.wait_owner = NO_TASK;
                 w.wake_tick = u32::MAX;
+                w.slice = super::TIME_SLICE_TICKS;
                 for i in 0..MAX_TASKS {
                     if i as i32 != best {
                         let t = &mut ts[i];

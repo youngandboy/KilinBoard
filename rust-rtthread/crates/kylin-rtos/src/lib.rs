@@ -26,6 +26,9 @@ mod sync;
 pub use mutex::{Mutex, MutexGuard};
 pub use sync::{EventGroup, MessageQueue, Semaphore};
 
+#[cfg(feature = "selftest")]
+pub const MAX_TASKS: usize = 12;
+#[cfg(not(feature = "selftest"))]
 pub const MAX_TASKS: usize = 6;
 const STACK_GUARD_BYTES: usize = 32;
 const STACK_FILL: u8 = 0xA5;
@@ -55,6 +58,7 @@ struct Task {
     wait_owner: i32,
     wake_tick: u32,
     slice: u32,
+    stamp: u32,
 }
 
 impl Task {
@@ -69,6 +73,7 @@ impl Task {
         wait_owner: NO_TASK,
         wake_tick: u32::MAX,
         slice: TIME_SLICE_TICKS,
+        stamp: 0,
     };
 }
 
@@ -119,6 +124,7 @@ static BOOT_STACK: BootStackCell = BootStackCell(UnsafeCell::new([0; 128]));
 static TICKS: AtomicU32 = AtomicU32::new(0);
 static CURRENT: AtomicI32 = AtomicI32::new(NO_TASK);
 static NEXT_TASK: AtomicI32 = AtomicI32::new(NO_TASK);
+static NEXT_STAMP: AtomicU32 = AtomicU32::new(1);
 /// Return the task table.
 ///
 /// SAFETY: callers must hold a scheduler critical section (interrupts masked)
@@ -142,20 +148,20 @@ fn set_pendsv() {
  * priority. The scan starts after the current task so equal-priority tasks are
  * selected round-robin.
  */
-fn pick_next(ts: &[Task; MAX_TASKS], current: i32) -> i32 {
-    let start = if current >= 0 {
-        ((current as usize) + 1) % MAX_TASKS
-    } else {
-        0
-    };
+fn pick_next(ts: &[Task; MAX_TASKS], _current: i32) -> i32 {
     let mut best = NO_TASK;
     let mut best_prio = u8::MAX;
-    for off in 0..MAX_TASKS {
-        let idx = (start + off) % MAX_TASKS;
+    let mut best_stamp = u32::MAX;
+    for idx in 0..MAX_TASKS {
         let t = &ts[idx];
-        if t.state == TaskState::Ready && (best < 0 || t.priority < best_prio) {
+        if t.state == TaskState::Ready
+            && (best < 0
+                || t.priority < best_prio
+                || (t.priority == best_prio && t.stamp < best_stamp))
+        {
             best = idx as i32;
             best_prio = t.priority;
+            best_stamp = t.stamp;
         }
     }
     best
@@ -253,6 +259,7 @@ fn wake_one(channel: u32) {
             t.state = TaskState::Ready;
             t.wait_channel = 0;
             t.wake_tick = u32::MAX;
+            t.slice = TIME_SLICE_TICKS;
             true
         } else {
             false
@@ -276,6 +283,7 @@ fn wake_all(channel: u32) {
                 t.state = TaskState::Ready;
                 t.wait_channel = 0;
                 t.wake_tick = u32::MAX;
+                t.slice = TIME_SLICE_TICKS;
                 any = true;
             }
         }
@@ -488,6 +496,7 @@ fn SysTick() {
                 t.state = TaskState::Ready;
                 t.wait_channel = 0;
                 t.wake_tick = u32::MAX;
+                t.slice = TIME_SLICE_TICKS;
                 woke_any = true;
             }
         }
@@ -575,7 +584,10 @@ pub unsafe extern "C" fn pendsv_switch(old_psp: u32) -> u32 {
         CURRENT.store(next, Ordering::Relaxed);
         let t = &mut ts[next as usize];
         t.state = TaskState::Running;
-        t.slice = TIME_SLICE_TICKS;
+        if t.slice == 0 {
+            t.slice = TIME_SLICE_TICKS;
+        }
+        t.stamp = NEXT_STAMP.fetch_add(1, Ordering::Relaxed);
         result = t.sp;
     });
     result
@@ -584,6 +596,26 @@ pub unsafe extern "C" fn pendsv_switch(old_psp: u32) -> u32 {
 #[inline]
 pub fn now_ms() -> u32 {
     TICKS.load(Ordering::Relaxed)
+}
+
+/// Check whether any active task has touched its 32-byte stack guard area.
+/// The supervisor polls this and stops feeding the watchdog on overflow.
+pub fn any_stack_overflow() -> bool {
+    interrupt::free(|_| {
+        let ts = tasks_mut();
+        for i in 0..MAX_TASKS {
+            if ts[i].state != TaskState::Unused {
+                let base = stack_base(i) as *const u8;
+                for off in 0..STACK_GUARD_BYTES {
+                    // SAFETY: `base + off` is inside the static task stack.
+                    if unsafe { *base.add(off) } != STACK_FILL {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    })
 }
 
 pub fn task_info() -> [TaskInfo; MAX_TASKS] {

@@ -16,3 +16,6 @@ nb = "1.1.0"
 embedded-hal = "1.0.0"
 
 [build-dependencies]
+
+[features]
+selftest = ["kylin-rtos/selftest"]

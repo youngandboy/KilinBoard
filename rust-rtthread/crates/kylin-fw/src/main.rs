@@ -10,6 +10,8 @@ mod owned;
 mod protocol;
 mod ring;
 mod sensors;
+#[cfg(feature = "selftest")]
+mod selftest;
 mod storage;
 mod tasks;
 mod time;
@@ -119,6 +121,8 @@ fn main() -> ! {
         && kylin_rtos::spawn("desk", 3, tasks::desk_task::entry, 0)
         && kylin_rtos::spawn("net", 4, tasks::net::entry, 0)
         && kylin_rtos::spawn("shell", 4, tasks::shell::entry, 0);
+    #[cfg(feature = "selftest")]
+    let spawned = spawned && selftest::spawn_tasks();
     if !spawned {
         loop {
             cortex_m::asm::wfi();
