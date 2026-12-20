@@ -110,6 +110,97 @@ pub(crate) fn print_net_stat(tx: &mut Tx<USART1>) {
     );
 }
 
+fn shell_net_tcp<'a>(tx: &mut Tx<USART1>, args: &mut impl Iterator<Item = &'a str>) {
+    let Some(host) = args.next() else {
+        let _ = writeln!(tx, "usage: net tcp <host> <port>");
+        return;
+    };
+    let Some(port_s) = args.next() else {
+        let _ = writeln!(tx, "usage: net tcp <host> <port>");
+        return;
+    };
+    if args.next().is_some() {
+        let _ = writeln!(tx, "usage: net tcp <host> <port>");
+        return;
+    }
+    if host.is_empty() || host.len() > NET_TCP_HOST_MAX {
+        let _ = writeln!(tx, "net: invalid host");
+        return;
+    }
+    let port = match port_s.parse::<u16>() {
+        Ok(v) if v > 0 => v,
+        _ => {
+            let _ = writeln!(tx, "net: invalid port");
+            return;
+        }
+    };
+    if !NET_PUBLIC.lock().link_up {
+        let _ = writeln!(tx, "net: link down");
+        return;
+    }
+
+    while NET_TCP_RESP.pop(Some(0)).is_some() {}
+    let mut req = NetTcpRequest::EMPTY;
+    req.host[..host.len()].copy_from_slice(host.as_bytes());
+    req.host_len = host.len() as u8;
+    req.port = port;
+    if !NET_TCP_REQ.push(req, Some(1000)) {
+        let _ = writeln!(tx, "net service busy");
+        return;
+    }
+    let Some(reply) = NET_TCP_RESP.pop(Some(20000)) else {
+        let _ = writeln!(tx, "net service timeout");
+        return;
+    };
+
+    match reply.outcome {
+        NetTcpOutcome::LinkDown => {
+            let _ = writeln!(tx, "net: link down");
+        }
+        NetTcpOutcome::ConnectFailed => {
+            let _ = writeln!(tx, "net: connect {}:{} failed", host, port);
+        }
+        NetTcpOutcome::Ok | NetTcpOutcome::SendFailed => {
+            let _ = writeln!(tx, "net: connected {}:{}", host, port);
+            if reply.sent > 0 {
+                let _ = writeln!(tx, "net: send {} bytes", reply.sent);
+            } else {
+                let _ = writeln!(tx, "net: send failed");
+            }
+            let len = core::cmp::min(reply.recv_len as usize, NET_TCP_DATA_MAX);
+            if len > 0 {
+                let mut shown = &reply.data[..len];
+                while let Some(b'\r' | b'\n') = shown.last().copied() {
+                    shown = &shown[..shown.len() - 1];
+                }
+                let _ = write!(tx, "net: recv {} bytes: ", reply.recv_len);
+                for &b in shown {
+                    let ch = if (0x20..=0x7e).contains(&b) {
+                        b as char
+                    } else {
+                        '.'
+                    };
+                    let _ = write!(tx, "{}", ch);
+                }
+                let _ = writeln!(tx);
+            } else {
+                let _ = writeln!(tx, "net: recv 0");
+            }
+        }
+    }
+}
+
+pub(crate) fn shell_net<'a>(tx: &mut Tx<USART1>, args: &mut impl Iterator<Item = &'a str>) {
+    let sub = args.next().unwrap_or("stat");
+    match sub {
+        "stat" => print_net_stat(tx),
+        "tcp" => shell_net_tcp(tx, args),
+        _ => {
+            let _ = writeln!(tx, "usage: net stat | net tcp <host> <port>");
+        }
+    }
+}
+
 fn parse_u8(s: &str) -> Option<u8> {
     if let Some(hex) = s.strip_prefix("0x") {
         u8::from_str_radix(hex, 16).ok()

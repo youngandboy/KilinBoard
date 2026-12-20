@@ -76,14 +76,7 @@ fn handle_command(tx: &mut Tx<USART1>, line: &str) {
         "at24" => shell_at24(tx, &mut args),
         "adxl" => shell_adxl(tx, &mut args),
         "cfg" => shell_cfg(tx, &mut args),
-        "net" => {
-            let sub = args.next().unwrap_or("stat");
-            if sub == "stat" {
-                print_net_stat(tx);
-            } else {
-                let _ = writeln!(tx, "usage: net stat");
-            }
-        }
+        "net" => shell_net(tx, &mut args),
         "selftest" => {
             #[cfg(feature = "selftest")]
             {

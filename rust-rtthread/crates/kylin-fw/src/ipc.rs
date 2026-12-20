@@ -173,6 +173,49 @@ impl NetPublic {
     };
 }
 
+pub const NET_TCP_HOST_MAX: usize = 64;
+pub const NET_TCP_DATA_MAX: usize = 192;
+
+#[derive(Clone, Copy)]
+pub struct NetTcpRequest {
+    pub host: [u8; NET_TCP_HOST_MAX],
+    pub host_len: u8,
+    pub port: u16,
+}
+
+impl NetTcpRequest {
+    pub const EMPTY: NetTcpRequest = NetTcpRequest {
+        host: [0; NET_TCP_HOST_MAX],
+        host_len: 0,
+        port: 0,
+    };
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NetTcpOutcome {
+    Ok,
+    LinkDown,
+    ConnectFailed,
+    SendFailed,
+}
+
+#[derive(Clone, Copy)]
+pub struct NetTcpReply {
+    pub outcome: NetTcpOutcome,
+    pub sent: u16,
+    pub recv_len: u16,
+    pub data: [u8; NET_TCP_DATA_MAX],
+}
+
+impl NetTcpReply {
+    pub const EMPTY: NetTcpReply = NetTcpReply {
+        outcome: NetTcpOutcome::LinkDown,
+        sent: 0,
+        recv_len: 0,
+        data: [0; NET_TCP_DATA_MAX],
+    };
+}
+
 pub static SNAPSHOT: Mutex<Snapshot> = Mutex::new(Snapshot::EMPTY);
 pub static DESK_PUBLIC: Mutex<DeskPublic> = Mutex::new(DeskPublic::EMPTY);
 pub static NET_PUBLIC: Mutex<NetPublic> = Mutex::new(NetPublic::EMPTY);
@@ -182,6 +225,9 @@ pub static SENSOR_RESP: MessageQueue<SensorResponse, 1> = MessageQueue::new();
 
 pub static DESK_CMD: MessageQueue<DeskMsg, 8> = MessageQueue::new();
 pub static DESK_REPLY: MessageQueue<DeskPublic, 1> = MessageQueue::new();
+
+pub static NET_TCP_REQ: MessageQueue<NetTcpRequest, 1> = MessageQueue::new();
+pub static NET_TCP_RESP: MessageQueue<NetTcpReply, 1> = MessageQueue::new();
 
 pub static HEALTH_EVENTS: EventGroup = EventGroup::new();
 pub static NET_RECFG: Semaphore = Semaphore::new(0);

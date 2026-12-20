@@ -75,6 +75,76 @@ fn handle_line(line: &str, net: &mut NetPublic) {
     }
 }
 
+const TCP_TEST_GREETING: &str = "hello from kylin\r\n";
+
+fn collect_tcp_reply(esp: &mut Esp, reply: &mut NetTcpReply) {
+    let start = kylin_rtos::now_ms();
+    let mut last_rx = start;
+    loop {
+        let mut chunk = String::<192>::new();
+        let mut drained = false;
+        while esp.poll_payload(&mut chunk) {
+            drained = true;
+            for &b in chunk.as_bytes() {
+                let idx = reply.recv_len as usize;
+                if idx >= NET_TCP_DATA_MAX {
+                    break;
+                }
+                reply.data[idx] = b;
+                reply.recv_len += 1;
+            }
+        }
+        let now = kylin_rtos::now_ms();
+        if drained {
+            last_rx = now;
+        }
+        if reply.recv_len as usize >= NET_TCP_DATA_MAX {
+            break;
+        }
+        if reply.recv_len > 0 {
+            if now.wrapping_sub(last_rx) >= 50 {
+                break;
+            }
+        } else if now.wrapping_sub(start) >= 2000 {
+            break;
+        }
+        kylin_rtos::sleep_ms(5);
+    }
+}
+
+fn tcp_test(esp: &mut Esp, req: &NetTcpRequest, wifi_joined: bool) -> NetTcpReply {
+    let mut reply = NetTcpReply::EMPTY;
+    if !wifi_joined {
+        reply.outcome = NetTcpOutcome::LinkDown;
+        return reply;
+    }
+    let host_len = core::cmp::min(req.host_len as usize, NET_TCP_HOST_MAX);
+    let Ok(host) = core::str::from_utf8(&req.host[..host_len]) else {
+        reply.outcome = NetTcpOutcome::ConnectFailed;
+        return reply;
+    };
+    if host.is_empty() || req.port == 0 {
+        reply.outcome = NetTcpOutcome::ConnectFailed;
+        return reply;
+    }
+    esp.close();
+    if !esp.connect_tcp(host, req.port) {
+        reply.outcome = NetTcpOutcome::ConnectFailed;
+        return reply;
+    }
+    if esp.send_line(TCP_TEST_GREETING) {
+        reply.sent = TCP_TEST_GREETING.len() as u16;
+        reply.outcome = NetTcpOutcome::Ok;
+        collect_tcp_reply(esp, &mut reply);
+    } else {
+        reply.outcome = NetTcpOutcome::SendFailed;
+    }
+    if esp.is_connected() {
+        esp.close();
+    }
+    reply
+}
+
 fn attempt_connect(
     esp: &mut Esp,
     net: &mut NetPublic,
@@ -148,6 +218,22 @@ pub extern "C" fn entry(_arg: usize) -> ! {
             net.connected = false;
             net.link_up = false;
             net.last_error = 0;
+        }
+
+        if let Some(req) = NET_TCP_REQ.pop(Some(0)) {
+            let reply = tcp_test(&mut esp, &req, wifi_joined);
+            if reply.outcome != NetTcpOutcome::LinkDown {
+                wifi_joined = true;
+                next_retry = 0;
+                backoff = 1000;
+                net.backoff_ms = 1000;
+                net.connected = false;
+                net.link_up = true;
+                net.last_error = 0;
+                publish(&net);
+            }
+            let _ = NET_TCP_RESP.push(reply, Some(100));
+            continue;
         }
 
         if !esp.is_connected() {
