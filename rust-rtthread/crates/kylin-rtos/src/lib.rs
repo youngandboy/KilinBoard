@@ -34,7 +34,7 @@ pub const MAX_TASKS: usize = 6;
 const STACK_GUARD_BYTES: usize = 32;
 const STACK_FILL: u8 = 0xA5;
 pub const TIME_SLICE_TICKS: u32 = 10;
-const STACK_SIZE: usize = 3072;
+const STACK_SIZE: usize = 3584;
 const NO_TASK: i32 = -1;
 /* Owner identifier used when a mutex is taken before the scheduler starts. */
 const PRE_SCHED_OWNER: i32 = -2;
