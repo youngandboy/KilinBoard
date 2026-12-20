@@ -12,7 +12,8 @@ rust-rtthread/
 ├─ crates/kylin-fw/      # RT-Thread-style application (tasks + services)
 ├─ crates/kylin-boot/    # Rust Ymodem OTA bootloader
 ├─ crates/kylin-host/    # Rust TCP collector + dashboard HTTP server
-└─ crates/kylin-ota/     # Rust OTA pack/verify/send CLI
+├─ crates/kylin-ota/     # Rust OTA pack/verify/send CLI
+└─ scripts/regression.ps1 # host-only or board ST-LINK + selftest + Ymodem OTA regression
 ```
 
 The application uses the same flash layout and persistent configuration format
@@ -111,6 +112,28 @@ cargo build --release -p kylin-fw --target thumbv7m-none-eabi --features selftes
 
 Expected output: `selftest: PASS (primitives=1 ipc=1 priority_inherit=1 time_slice=1 ...)`.
 
+## Automated regression
+
+`scripts/regression.ps1` runs formatting, Clippy with `-D warnings`, host unit
+tests, bootloader/host/OTA builds, selftest and default firmware builds, and OTA
+pack/verify. On a real board it additionally flashes the selftest image with
+ST-LINK, captures the serial `selftest: PASS ...` result, sends the default
+firmware OTA over Ymodem on the same COM port, and verifies the bootloader
+`update OK` message, OTA version, 6 default tasks, disabled selftest command and
+`net tcp` usage line after reboot.
+
+```powershell
+# no board attached: checks, tests and builds only
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -HostOnly
+
+# full board regression (ST-LINK + COM3 + 115200 8N1)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000016
+```
+
+Pass `-StLinkCli <path>` if ST-LINK Utility is installed elsewhere. Logs and a
+summary are written to `logs/regression-<timestamp>/` (ignored by Git). The
+default OTA version is `0x00000016`; pass a new value for subsequent images.
+
 ## Flash and run
 
 ```bash
@@ -146,6 +169,7 @@ cfg set <key> <value>
 cfg save
 cfg reset
 net stat
+net tcp <host> <port>           # temporary ESP8266 TCP test: sends greeting, prints reply, reconnects telemetry
 desk
 desk mode env|pomo|sit
 desk start|pause|reset|ack|mute|beep|test

@@ -1,0 +1,44 @@
+name: rust-rtthread-ci
+
+on:
+  push:
+    paths:
+      - 'rust-rtthread/**'
+      - '.github/workflows/rust-rtthread.yml'
+  pull_request:
+    paths:
+      - 'rust-rtthread/**'
+      - '.github/workflows/rust-rtthread.yml'
+
+jobs:
+  host-checks:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust-rtthread
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: thumbv7m-none-eabi
+          components: rustfmt, clippy
+
+      - name: Format check
+        run: cargo fmt --all -- --check
+
+      - name: Clippy RTOS and firmware
+        run: cargo clippy --release -p kylin-rtos -p kylin-fw --target thumbv7m-none-eabi -- -D warnings
+
+      - name: Clippy bootloader
+        run: cargo clippy --release -p kylin-boot --target thumbv7m-none-eabi -- -D warnings
+
+      - name: Clippy host, OTA and tests
+        run: cargo clippy --release -p kylin-host -p kylin-ota -p kylin-fw-tests --tests -- -D warnings
+
+      - name: Host tests
+        run: cargo test -p kylin-fw-tests
+
+      - name: Build selftest firmware
+        run: cargo build --release -p kylin-fw --target thumbv7m-none-eabi --features selftest
