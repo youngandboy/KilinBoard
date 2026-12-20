@@ -8,6 +8,7 @@ use panic_halt as _;
 mod board;
 mod flash;
 mod policy;
+mod proto;
 mod ymodem;
 
 use board::*;

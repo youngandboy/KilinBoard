@@ -8,6 +8,7 @@ use core::ptr::{read_unaligned, read_volatile, write_volatile};
 
 use crate::board::{clear_bits, print_hex32, puts, rd, set_bits, wr};
 use crate::policy;
+use crate::proto;
 
 const FLASH_KEYR: u32 = 0x4002_2004;
 const FLASH_SR: u32 = 0x4002_200C;
@@ -21,7 +22,6 @@ pub(crate) const DOWNLOAD_BASE: u32 = 0x0803_E000;
 pub(crate) const DOWNLOAD_SIZE: u32 = 232 * 1024;
 const PAGE_SIZE: usize = 2048;
 const META_MAGIC: u32 = 0x4B59_4D45;
-const OTA_HEADER_MAGIC: &[u8; 8] = b"KYOTA1\0\0";
 
 /* ---------- Flash ---------- */
 unsafe fn flash_wait() {
@@ -117,21 +117,6 @@ pub(crate) unsafe fn meta_write(m: &Meta) -> bool {
     let bytes =
         core::slice::from_raw_parts(m as *const Meta as *const u8, core::mem::size_of::<Meta>());
     flash_erase_page(META_BASE) && flash_program_bytes(META_BASE, bytes)
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in bytes {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xEDB8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
 }
 
 pub(crate) struct BootState {
@@ -258,32 +243,12 @@ pub(crate) unsafe fn jump_app(sp: u32, pc: u32) -> ! {
 }
 
 pub(crate) unsafe fn validate_download(file_size: u32) -> Option<(u32, u32, u32)> {
-    if file_size < 32 {
+    if file_size > DOWNLOAD_SIZE {
         return None;
     }
-    let magic = DOWNLOAD_BASE as *const u8;
-    for i in 0..8 {
-        if read_volatile(magic.add(i)) != OTA_HEADER_MAGIC[i] {
-            return None;
-        }
-    }
-    let version = read_volatile((DOWNLOAD_BASE + 8) as *const u32);
-    let image_size = read_volatile((DOWNLOAD_BASE + 12) as *const u32);
-    let image_crc = read_volatile((DOWNLOAD_BASE + 16) as *const u32);
-    let header_crc = read_volatile((DOWNLOAD_BASE + 20) as *const u32);
-    if image_size == 0 || image_size > APP_SIZE || file_size < 32 + image_size {
-        return None;
-    }
-    let header = core::slice::from_raw_parts(DOWNLOAD_BASE as *const u8, 20);
-    if crc32(header) != header_crc {
-        return None;
-    }
-    let payload =
-        core::slice::from_raw_parts((DOWNLOAD_BASE + 32) as *const u8, image_size as usize);
-    if crc32(payload) != image_crc {
-        return None;
-    }
-    Some((image_size, image_crc, version))
+    // SAFETY: `DOWNLOAD_BASE` is the start of the bounded download staging area.
+    let file = core::slice::from_raw_parts(DOWNLOAD_BASE as *const u8, file_size as usize);
+    proto::validate_image(file, APP_SIZE).map(|h| (h.image_size, h.image_crc, h.version))
 }
 
 pub(crate) unsafe fn apply_download(image_size: u32, image_crc: u32, version: u32) -> bool {
@@ -302,7 +267,7 @@ pub(crate) unsafe fn apply_download(image_size: u32, image_crc: u32, version: u3
         return false;
     }
     let app = core::slice::from_raw_parts(APP_BASE as *const u8, image_size as usize);
-    if crc32(app) != image_crc {
+    if proto::crc32(app) != image_crc {
         return false;
     }
     /* Count the first fresh boot; the app must confirm to clear this state. */

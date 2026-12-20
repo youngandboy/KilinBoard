@@ -97,8 +97,12 @@ fn write_meta(m: &OtaMeta) -> bool {
 }
 
 pub fn request_update() -> bool {
-    let mut m = OtaMeta::empty();
+    /* Preserve the current image metadata so a rejected/cancelled update
+    still reports the last applied version. */
+    let mut m = status();
+    m.magic = OTA_META_MAGIC;
     m.state = STATE_UPDATE_REQUEST;
+    m.reserved = [0; 3];
     write_meta(&m)
 }
 

@@ -14,6 +14,9 @@ mod config_store;
 #[path = "../../kylin-boot/src/policy.rs"]
 mod policy;
 
+#[path = "../../kylin-boot/src/proto.rs"]
+mod boot_proto;
+
 mod hw {
     use super::*;
 
@@ -293,5 +296,85 @@ mod tests {
         );
         assert_eq!(pending_action(1, true, true), PendingAction::Recover);
         assert_eq!(pending_action(1, false, false), PendingAction::Recover);
+    }
+
+    fn build_ota_image(payload: &[u8], version: u32) -> Vec<u8> {
+        let mut out = vec![0u8; 32 + payload.len()];
+        out[..8].copy_from_slice(b"KYOTA1\0\0");
+        out[8..12].copy_from_slice(&version.to_le_bytes());
+        out[12..16].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        let image_crc = crate::boot_proto::crc32(payload);
+        out[16..20].copy_from_slice(&image_crc.to_le_bytes());
+        let header_crc = crate::boot_proto::crc32(&out[..20]);
+        out[20..24].copy_from_slice(&header_crc.to_le_bytes());
+        out[32..].copy_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn ymodem_crc_and_header_size_parse() {
+        use crate::boot_proto::{ym_crc16, ym_parse_size};
+
+        assert_eq!(ym_crc16(b"123456789"), 0x31C3);
+        assert_eq!(ym_crc16(&[0u8; 128]), 0);
+        let mut data = [0u8; 128];
+        data[..3].copy_from_slice(b"abc");
+        assert_eq!(ym_crc16(&data), ym_crc16(&data[..128]));
+
+        let mut header = [0u8; 128];
+        let name = b"kylin-fw.ota";
+        header[..name.len()].copy_from_slice(name);
+        let size = b"42188";
+        header[name.len() + 1..name.len() + 1 + size.len()].copy_from_slice(size);
+        assert_eq!(ym_parse_size(&header), 42188);
+
+        assert_eq!(ym_parse_size(b"no-nul"), 0);
+        assert_eq!(ym_parse_size(b"name\0"), 0);
+        assert_eq!(ym_parse_size(b"name\0abc"), 0);
+        let mut huge = [0u8; 128];
+        huge[..4].copy_from_slice(b"name");
+        let digits = b"999999999999999999999999999999";
+        huge[5..5 + digits.len()].copy_from_slice(digits);
+        assert_eq!(ym_parse_size(&huge), u32::MAX);
+    }
+
+    #[test]
+    fn ota_image_validation_accepts_valid_and_rejects_corruption() {
+        use crate::boot_proto::{validate_image, OtaImage, OTA_HEADER_SIZE};
+
+        let payload = b"firmware payload bytes";
+        let image = build_ota_image(payload, 0x12);
+        assert_eq!(
+            validate_image(&image, 1024),
+            Some(OtaImage {
+                version: 0x12,
+                image_size: payload.len() as u32,
+                image_crc: crate::boot_proto::crc32(payload),
+            })
+        );
+        assert_eq!(validate_image(&image, payload.len() as u32 - 1), None);
+        assert_eq!(validate_image(&image[..OTA_HEADER_SIZE - 1], 1024), None);
+        assert_eq!(validate_image(&image[..OTA_HEADER_SIZE], 1024), None);
+
+        let mut bad_magic = image.clone();
+        bad_magic[0] ^= 0x01;
+        assert_eq!(validate_image(&bad_magic, 1024), None);
+
+        let mut bad_header_crc = image.clone();
+        bad_header_crc[20] ^= 0x01;
+        assert_eq!(validate_image(&bad_header_crc, 1024), None);
+
+        let mut bad_payload = image.clone();
+        bad_payload[OTA_HEADER_SIZE] ^= 0x01;
+        assert_eq!(validate_image(&bad_payload, 1024), None);
+
+        let truncated = &image[..image.len() - 1];
+        assert_eq!(validate_image(truncated, 1024), None);
+
+        let mut zero_size = image.clone();
+        zero_size[12..16].copy_from_slice(&0u32.to_le_bytes());
+        let header_crc = crate::boot_proto::crc32(&zero_size[..20]);
+        zero_size[20..24].copy_from_slice(&header_crc.to_le_bytes());
+        assert_eq!(validate_image(&zero_size, 1024), None);
     }
 }

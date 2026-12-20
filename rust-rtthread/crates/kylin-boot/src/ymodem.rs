@@ -2,6 +2,7 @@
 
 use crate::board::{elapsed, getc, now, putc};
 use crate::flash::{flash_write_range, page_flush, state, DOWNLOAD_BASE, DOWNLOAD_SIZE};
+use crate::proto::{ym_crc16, ym_parse_size};
 
 const YM_SOH: u8 = 0x01;
 const YM_STX: u8 = 0x02;
@@ -12,40 +13,6 @@ const YM_CAN: u8 = 0x18;
 const YM_C: u8 = 0x43;
 
 /* ---------- Ymodem ---------- */
-fn ym_crc16(data: &[u8]) -> u16 {
-    let mut crc = 0u16;
-    for &b in data {
-        crc ^= (b as u16) << 8;
-        for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 {
-                (crc << 1) ^ 0x1021
-            } else {
-                crc << 1
-            };
-        }
-    }
-    crc
-}
-
-unsafe fn ym_parse_size(packet: &[u8]) -> u32 {
-    let mut name_len = 0usize;
-    while name_len < packet.len() && packet[name_len] != 0 {
-        name_len += 1;
-    }
-    if name_len + 1 >= packet.len() {
-        return 0;
-    }
-    let mut value = 0u32;
-    for &b in &packet[name_len + 1..] {
-        if b.is_ascii_digit() {
-            value = value * 10 + (b - b'0') as u32;
-        } else {
-            break;
-        }
-    }
-    value
-}
-
 enum YmPacket {
     Packet(usize, u8),
     Eot,
