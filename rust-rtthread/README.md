@@ -82,6 +82,16 @@ Commands are delivered by message queues, mirroring the RT-Thread service/task
 architecture. Web and shell LED commands keep a manual mask until a key press,
 a desk mode/action command, or `led auto`.
 
+The ESP8266 UART2 path has a 1 KB RX ring and a streaming `+IPD` parser: payload
+bytes are emitted incrementally across polls (up to a 4 KB length guard), split
+markers/headers are preserved, and NDJSON commands are reassembled across
+packets in a static 512-byte line buffer. Unsolicited `CLOSED`, `WIFI
+DISCONNECT`, `ERROR`, `busy` and `FAIL` lines outside IPD payloads explicitly
+mark the socket failed (`last_error = -5` for async errors) so reconnect logic
+does not wait for a failed transmit. The net task borrows the static `Esp`
+object in place instead of copying it to its stack, and `net tcp` can return up
+to 512 received bytes.
+
 ## Build
 
 ```bash
@@ -100,8 +110,10 @@ bootloader to set `VTOR`.
 ## Host unit tests
 
 The pure firmware logic (fixed NDJSON parser/encoder, ring buffer, desk state
-machine/raw beep, dual-slot config CRC/selection/partial-write recovery) is
-tested on the host without hardware:
+machine/raw beep, dual-slot config CRC/selection/partial-write recovery,
+pending-boot policy, Ymodem CRC/header-size parsing and OTA image validation
+including corrupted header/payload/truncated cases) is tested on the host
+without hardware:
 
 ```bash
 cargo test -p kylin-fw-tests
@@ -131,32 +143,36 @@ pack/verify. On a real board it additionally flashes the selftest image with
 ST-LINK, captures the serial `selftest: PASS ...` result, sends the default
 firmware OTA over Ymodem on the same COM port, and verifies the bootloader
 `update OK` message, OTA version, 6 default tasks, disabled selftest command and
-`net tcp` usage line after reboot. It then starts a temporary Windows TCP
-responder, runs a real `net tcp <local-ip> <port>` transaction end to end and
-checks recovery of the telemetry connection. Use `-SkipNetTcp` on boards
-without WiFi configuration.
+`net tcp` usage line after reboot. It then sends a corrupted `.ota` payload to
+verify the bootloader reports `image validation failed`, never copies it, and
+the old app keeps its metadata/version. Next it starts a temporary Windows TCP
+responder and runs real `net tcp <local-ip> <port>` transactions: a small
+chunked reply, a 402-byte multi-chunk reply, and a connection to an unbound
+port that must report failure. Telemetry reconnect recovery is checked
+afterward.
 
 ```powershell
 # no board attached: checks, tests and builds only
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -HostOnly
 
 # full board regression (ST-LINK + COM3 + 115200 8N1)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000018
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000019
 
 # full board regression plus a short soak sample (optional)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000018 -SoakMinutes 5 -SoakIntervalSeconds 10
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000019 -SoakMinutes 5 -SoakIntervalSeconds 10
 ```
 
 Useful options:
 - `-StLinkCli <path>`: ST-LINK Utility CLI path if installed elsewhere.
 - `-TcpTestHost <ip>`: override auto-detected local IPv4 address for `net tcp`.
-- `-SkipNetTcp`: skip the real TCP transaction test.
+- `-SkipNetTcp`: skip the real TCP transaction tests.
+- `-SkipOtaNegative`: skip the corrupted-image OTA rejection test.
 - `-SoakMinutes <minutes>` / `-SoakIntervalSeconds <seconds>`: periodic `ps`
   and `net stat` sampling, stack watermarks, no-`OVERFLOW` check and `soak.csv`
   / `soak-summary.txt` output.
 
 Logs and a summary are written to `logs/regression-<timestamp>/` (ignored by
-Git). The default OTA version is `0x00000018`; pass a new value for subsequent
+Git). The default OTA version is `0x00000019`; pass a new value for subsequent
 images.
 
 ## OTA boot confirmation
@@ -169,7 +185,10 @@ bootloader increments the attempt counter and retries up to 3 attempts; after
 that it enters recovery mode and waits for a fresh Ymodem image instead of
 repeatedly booting a broken app. Holding the key during a pending boot also
 forces recovery. A failed staged copy enters recovery rather than booting a
-possibly corrupted application.
+possibly corrupted application. `ota` update requests preserve the current
+version/image metadata, so a rejected or cancelled Ymodem transfer still
+reports the last applied image after restart. Bootloader Ymodem/OTA parsing
+lives in a pure `proto.rs` module covered by host negative tests.
 
 ## Flash and run
 

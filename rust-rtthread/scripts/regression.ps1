@@ -3,10 +3,11 @@ param(
     [string]$ComPort = "COM3",
     [int]$BaudRate = 115200,
     [string]$StLinkCli = "C:\Program Files (x86)\STMicroelectronics\STM32 ST-LINK Utility\ST-LINK Utility\ST-LINK_CLI.exe",
-    [string]$OtaVersion = "0x00000018",
+    [string]$OtaVersion = "0x00000019",
     [string]$TcpTestHost = "",
     [int]$TcpTestPort = 19001,
     [switch]$SkipNetTcp,
+    [switch]$SkipOtaNegative,
     [double]$SoakMinutes = 0,
     [int]$SoakIntervalSeconds = 10,
     [switch]$HostOnly,
@@ -41,10 +42,12 @@ public static class KylinTcpResponder
     private static string received = "";
     private static string failure = "";
     private static string replyText = "";
+    private static int chunkCount = 1;
 
-    public static void Start(int port, string reply)
+    public static void Start(int port, string reply, int chunks)
     {
         replyText = reply;
+        chunkCount = chunks < 1 ? 1 : chunks;
         done = false;
         received = "";
         failure = "";
@@ -68,8 +71,18 @@ public static class KylinTcpResponder
                     int n = stream.Read(buf, 0, buf.Length);
                     received = Encoding.ASCII.GetString(buf, 0, n);
                     byte[] reply = Encoding.ASCII.GetBytes(replyText);
-                    stream.Write(reply, 0, reply.Length);
-                    stream.Flush();
+                    int part = (reply.Length + chunkCount - 1) / chunkCount;
+                    if (part < 1)
+                    {
+                        part = 1;
+                    }
+                    for (int off = 0; off < reply.Length; off += part)
+                    {
+                        int nwrite = Math.Min(part, reply.Length - off);
+                        stream.Write(reply, off, nwrite);
+                        stream.Flush();
+                        Thread.Sleep(5);
+                    }
                     Thread.Sleep(100);
                 }
             }
@@ -493,6 +506,49 @@ function Invoke-BoardOta {
     Write-Host "  $line"
 }
 
+function Invoke-BoardOtaNegative {
+    param(
+        [string]$OtaPath,
+        [string]$ExpectedVersionHex
+    )
+    if ($SkipOtaNegative) {
+        Write-Stage "skip OTA negative test (-SkipOtaNegative)"
+        return
+    }
+    Write-Stage "OTA negative test (corrupted payload)"
+    if (-not ('KylinOta' -as [type])) {
+        Add-Type -TypeDefinition $otaCs
+    }
+    $bytes = [System.IO.File]::ReadAllBytes($OtaPath)
+    if ($bytes.Length -lt 64) {
+        throw "negative OTA: image unexpectedly small"
+    }
+    $bad = New-Object byte[] $bytes.Length
+    [Array]::Copy($bytes, $bad, $bytes.Length)
+    $bad[$bad.Length - 1] = $bad[$bad.Length - 1] -bxor 0x5A
+    $badPath = Join-Path $LogDir "corrupt-test.ota"
+    [System.IO.File]::WriteAllBytes($badPath, $bad)
+
+    $otaLog = [KylinOta]::Send($ComPort, $BaudRate, $bad, 25000)
+    Start-Sleep -Milliseconds 400
+    Set-Content -Path (Join-Path $LogDir "serial-ota-negative.log") -Value $otaLog -Encoding UTF8
+    if ($otaLog -notmatch '\[boot\].*image validation failed') {
+        throw "negative OTA: bootloader did not report image validation failure"
+    }
+    if ($otaLog -match 'copying to app|update OK') {
+        throw "negative OTA: corrupted image was applied"
+    }
+    if ($otaLog -notmatch '\[rtos\].*firmware' -or $otaLog -notmatch 'msh > ') {
+        throw "negative OTA: existing application did not restart"
+    }
+    $otaOut = Invoke-SerialCommand -Command "ota status" -TimeoutMs 3000
+    if ($otaOut -notmatch ("ota: state=0 version=0x" + $ExpectedVersionHex)) {
+        throw "negative OTA: metadata/version changed after rejected update"
+    }
+    $rejectLine = ($otaLog -split "`r?`n" | Where-Object { $_ -match 'image validation failed' } | Select-Object -First 1)
+    Write-Host "  $($rejectLine.Trim()); old app continues"
+}
+
 function Get-LocalLanIPv4 {
     $routes = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
         Sort-Object { $_.RouteMetric + $_.InterfaceMetric }
@@ -544,30 +600,66 @@ function Invoke-BoardNetTcpTest {
     }
     $wasConnected = $before -match 'socket=connected'
 
-    [KylinTcpResponder]::Start($TcpTestPort, "pong from host`r`n")
-    try {
-        $out = Invoke-SerialCommand -Command "net tcp $hostAddr $TcpTestPort" -TimeoutMs 15000
-        if ($out -notmatch 'msh > ') {
-            throw "net tcp: shell did not return a prompt"
+    $logText = ""
+    $bigPayload = ("0123456789" * 40)
+    $trials = @(
+        @{
+            Name = "small-chunked"
+            Reply = "pong from host`r`n"
+            Chunks = 2
+            Expect = 'net: recv 16 bytes: pong from host'
+        },
+        @{
+            Name = "large-multi-chunk"
+            Reply = ($bigPayload + "`r`n")
+            Chunks = 4
+            Expect = ('net: recv ' + ($bigPayload.Length + 2) + ' bytes: ' + [regex]::Escape($bigPayload))
         }
-        if ($out -notmatch ("net: connected " + [regex]::Escape($hostAddr) + ":" + $TcpTestPort)) {
-            throw "net tcp: missing connected line"
+    )
+    foreach ($trial in $trials) {
+        $trialPort = $TcpTestPort
+        $reply = $trial.Reply
+        Write-Host "  case $($trial.Name): $($reply.Length) reply bytes in $($trial.Chunks) chunks"
+        [KylinTcpResponder]::Start($trialPort, $reply, $trial.Chunks)
+        try {
+            $out = Invoke-SerialCommand -Command "net tcp $hostAddr $trialPort" -TimeoutMs 15000
+            if ($out -notmatch 'msh > ') {
+                throw "net tcp $($trial.Name): shell did not return a prompt"
+            }
+            if ($out -notmatch ("net: connected " + [regex]::Escape($hostAddr) + ":" + $trialPort)) {
+                throw "net tcp $($trial.Name): missing connected line"
+            }
+            if ($out -notmatch 'net: send 18 bytes') {
+                throw "net tcp $($trial.Name): missing send 18 bytes line"
+            }
+            if ($out -notmatch $trial.Expect) {
+                throw "net tcp $($trial.Name): response mismatch"
+            }
+            $received = [KylinTcpResponder]::Wait(5000)
+            if ($received.Trim() -ne "hello from kylin") {
+                throw "net tcp $($trial.Name): server received '$($received.Trim())' instead of greeting"
+            }
+            $logText += "--- $($trial.Name) board ---`r`n$out`r`n--- server received ---`r`n$received`r`n"
+            $replyLine = ($out -split "`r?`n" | Where-Object { $_ -match 'net: recv ' } | Select-Object -First 1)
+            Write-Host "    server RX: $($received.Trim())"
+            Write-Host "    $($replyLine.Trim())"
+        } finally {
+            [KylinTcpResponder]::Stop()
         }
-        if ($out -notmatch 'net: send 18 bytes') {
-            throw "net tcp: missing send 18 bytes line"
-        }
-        if ($out -notmatch 'net: recv 16 bytes: pong from host') {
-            throw "net tcp: missing pong response line"
-        }
-        $received = [KylinTcpResponder]::Wait(5000)
-        $logText = "--- board ---`r`n$out`r`n--- server received ---`r`n$received`r`n"
-        Set-Content -Path (Join-Path $LogDir "serial-net-tcp.log") -Value $logText -Encoding UTF8
-        if ($received.Trim() -ne "hello from kylin") {
-            throw "net tcp: server received '$($received.Trim())' instead of greeting"
-        }
-    } finally {
-        [KylinTcpResponder]::Stop()
+        Start-Sleep -Milliseconds 200
     }
+
+    $badPort = $TcpTestPort + 1
+    $outFail = Invoke-SerialCommand -Command "net tcp $hostAddr $badPort" -TimeoutMs 15000
+    if ($outFail -notmatch 'msh > ') {
+        throw "net tcp connect-failed: shell did not return a prompt"
+    }
+    if ($outFail -notmatch ("net: connect " + [regex]::Escape($hostAddr) + ":" + $badPort + " failed")) {
+        throw "net tcp connect-failed: expected connect failure for port $badPort"
+    }
+    $logText += "--- connect-failed case ---`r`n$outFail`r`n"
+    Write-Host "  connect failure handled: ${hostAddr}:$badPort rejected"
+    Set-Content -Path (Join-Path $LogDir "serial-net-tcp.log") -Value $logText -Encoding UTF8
 
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $statOut = ""
@@ -585,9 +677,6 @@ function Invoke-BoardNetTcpTest {
     if ($wasConnected -and $statOut -notmatch 'socket=connected') {
         throw "net tcp: telemetry socket did not reconnect"
     }
-    Write-Host "  server RX: $($received.Trim())"
-    $replyLine = ($out -split "`r?`n" | Where-Object { $_ -match 'net: recv ' } | Select-Object -First 1)
-    Write-Host "  $($replyLine.Trim())"
 }
 
 function Invoke-BoardSoak {
@@ -678,7 +767,7 @@ function Invoke-BoardSoak {
 try {
     $verRaw = $OtaVersion.Trim()
     if ($verRaw -notmatch '^(0x)?([0-9a-fA-F]{1,8})$') {
-        throw "invalid -OtaVersion '$OtaVersion' (expected e.g. 0x00000018)"
+        throw "invalid -OtaVersion '$OtaVersion' (expected e.g. 0x00000019)"
     }
     $verHex = $Matches[2].ToLowerInvariant().PadLeft(8, '0')
     $OtaVersionArg = "0x$verHex"
@@ -769,15 +858,18 @@ try {
     ) -join "`r`n"
     Set-Content -Path (Join-Path $LogDir "serial-post-ota.log") -Value $postLog -Encoding UTF8
 
+    Invoke-BoardOtaNegative -OtaPath $otaPath -ExpectedVersionHex $verHex
     Invoke-BoardNetTcpTest
     Invoke-BoardSoak
     $netTcpResult = if ($SkipNetTcp) { "skipped" } else { "pass" }
+    $otaNegResult = if ($SkipOtaNegative) { "skipped" } else { "pass" }
     $summaryLines = @(
         "result=PASS",
         "mode=board",
         "ota_version=$OtaVersionArg",
         "com_port=$ComPort",
         "default_tasks=$taskCount",
+        "ota_negative=$otaNegResult",
         "net_tcp=$netTcpResult",
         "soak_minutes=$SoakMinutes"
     )

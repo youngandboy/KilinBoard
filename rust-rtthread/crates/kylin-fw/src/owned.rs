@@ -30,6 +30,15 @@ impl<T> Owned<T> {
     pub unsafe fn take(&self) -> Option<T> {
         (*self.0.get()).take()
     }
+
+    /// Raw pointer to a static-owned value so a long-lived owner task can use
+    /// it in place without copying a large value onto its stack.
+    ///
+    /// SAFETY: caller guarantees exactly one consumer and that the value is
+    /// never accessed through `put`/`take` concurrently.
+    pub unsafe fn as_mut_ptr(&self) -> Option<*mut T> {
+        (*self.0.get()).as_mut().map(|v| v as *mut T)
+    }
 }
 
 pub static SENSOR_BUS: Owned<SensorBus> = Owned::none();

@@ -174,7 +174,7 @@ impl NetPublic {
 }
 
 pub const NET_TCP_HOST_MAX: usize = 64;
-pub const NET_TCP_DATA_MAX: usize = 192;
+pub const NET_TCP_DATA_MAX: usize = 512;
 
 #[derive(Clone, Copy)]
 pub struct NetTcpRequest {

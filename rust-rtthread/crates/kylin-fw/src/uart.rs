@@ -3,7 +3,8 @@ use stm32f1xx_hal::pac::interrupt;
 use crate::hw::{rd, set_bits};
 use crate::ring::Ring;
 
-const CAP: usize = 512;
+const CAP1: usize = 512;
+const CAP2: usize = 1024;
 
 const USART1_SR: u32 = 0x4001_3800;
 const USART1_DR: u32 = 0x4001_3804;
@@ -15,8 +16,8 @@ const USART2_CR1: u32 = 0x4000_440C;
 
 const NVIC_ISER1: u32 = 0xE000_E104;
 
-static RING1: Ring<CAP> = Ring::new();
-static RING2: Ring<CAP> = Ring::new();
+static RING1: Ring<CAP1> = Ring::new();
+static RING2: Ring<CAP2> = Ring::new();
 
 pub fn init() {
     // SAFETY: clocks for USART1/2 and AFIO are already enabled by main();

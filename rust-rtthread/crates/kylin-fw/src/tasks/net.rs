@@ -1,3 +1,4 @@
+use core::cell::UnsafeCell;
 use core::fmt::Write;
 
 use heapless::String;
@@ -7,6 +8,13 @@ use crate::ipc::*;
 use crate::owned::ESP_DEV;
 use crate::protocol::{self, Command, DeskAction, Telemetry};
 use crate::storage;
+
+const NET_LINE_CAP: usize = 512;
+
+struct NetLineCell(UnsafeCell<String<NET_LINE_CAP>>);
+// SAFETY: only the net task accesses NET_RX_LINE.
+unsafe impl Sync for NetLineCell {}
+static NET_RX_LINE: NetLineCell = NetLineCell(UnsafeCell::new(String::new()));
 
 fn publish(net: &NetPublic) {
     *NET_PUBLIC.lock() = *net;
@@ -75,17 +83,48 @@ fn handle_line(line: &str, net: &mut NetPublic) {
     }
 }
 
+fn feed_rx_line_bytes(
+    data: &[u8],
+    net: &mut NetPublic,
+    line: &mut String<NET_LINE_CAP>,
+    discarding: &mut bool,
+) {
+    for &b in data {
+        if b == b'\n' {
+            let text = line.as_str().trim();
+            if !*discarding && !text.is_empty() {
+                handle_line(text, net);
+            }
+            line.clear();
+            *discarding = false;
+        } else if b != b'\r' {
+            if *discarding {
+                continue;
+            }
+            let printable = (0x20..0x7f).contains(&b) || b == b'\t';
+            if !printable || line.push(b as char).is_err() {
+                net.rx_errors = net.rx_errors.wrapping_add(1);
+                *discarding = true;
+                line.clear();
+            }
+        }
+    }
+}
+
 const TCP_TEST_GREETING: &str = "hello from kylin\r\n";
 
 fn collect_tcp_reply(esp: &mut Esp, reply: &mut NetTcpReply) {
     let start = kylin_rtos::now_ms();
     let mut last_rx = start;
     loop {
-        let mut chunk = String::<192>::new();
+        let mut got_any = false;
         let mut drained = false;
-        while esp.poll_payload(&mut chunk) {
-            drained = true;
-            for &b in chunk.as_bytes() {
+        let _ = esp.poll_payload(&mut |chunk| {
+            if !chunk.is_empty() {
+                drained = true;
+                got_any = true;
+            }
+            for &b in chunk {
                 let idx = reply.recv_len as usize;
                 if idx >= NET_TCP_DATA_MAX {
                     break;
@@ -93,7 +132,7 @@ fn collect_tcp_reply(esp: &mut Esp, reply: &mut NetTcpReply) {
                 reply.data[idx] = b;
                 reply.recv_len += 1;
             }
-        }
+        });
         let now = kylin_rtos::now_ms();
         if drained {
             last_rx = now;
@@ -101,7 +140,7 @@ fn collect_tcp_reply(esp: &mut Esp, reply: &mut NetTcpReply) {
         if reply.recv_len as usize >= NET_TCP_DATA_MAX {
             break;
         }
-        if reply.recv_len > 0 {
+        if got_any {
             if now.wrapping_sub(last_rx) >= 50 {
                 break;
             }
@@ -190,12 +229,17 @@ fn attempt_connect(
 }
 
 pub extern "C" fn entry(_arg: usize) -> ! {
-    // SAFETY: net task is the single consumer of ESP_DEV.
-    let Some(mut esp) = (unsafe { ESP_DEV.take() }) else {
+    // SAFETY: net task is the single long-lived consumer of ESP_DEV.
+    let Some(esp_ptr) = (unsafe { ESP_DEV.as_mut_ptr() }) else {
         loop {
             cortex_m::asm::wfi();
         }
     };
+    let esp = unsafe { &mut *esp_ptr };
+    // SAFETY: net task is the single owner of NET_RX_LINE.
+    let rx_line = unsafe { &mut *NET_RX_LINE.0.get() };
+    rx_line.clear();
+    let mut rx_discarding = false;
     let mut net = NetPublic::EMPTY;
     let mut wifi_joined = false;
     let mut next_retry = 0u32;
@@ -221,7 +265,7 @@ pub extern "C" fn entry(_arg: usize) -> ! {
         }
 
         if let Some(req) = NET_TCP_REQ.pop(Some(0)) {
-            let reply = tcp_test(&mut esp, &req, wifi_joined);
+            let reply = tcp_test(esp, &req, wifi_joined);
             if reply.outcome != NetTcpOutcome::LinkDown {
                 wifi_joined = true;
                 next_retry = 0;
@@ -238,9 +282,11 @@ pub extern "C" fn entry(_arg: usize) -> ! {
 
         if !esp.is_connected() {
             net.connected = false;
+            rx_line.clear();
+            rx_discarding = false;
             if (now.wrapping_sub(next_retry) as i32) >= 0 {
                 attempt_connect(
-                    &mut esp,
+                    esp,
                     &mut net,
                     &mut wifi_joined,
                     &mut backoff,
@@ -260,23 +306,29 @@ pub extern "C" fn entry(_arg: usize) -> ! {
         net.connected = true;
         net.link_up = true;
 
-        let mut payload = String::<192>::new();
-        while esp.poll_payload(&mut payload) {
-            net.rx_packets = net.rx_packets.wrapping_add(1);
-            for raw_line in payload.as_str().split('\n') {
-                let line = raw_line.trim();
-                if !line.is_empty() {
-                    handle_line(line, &mut net);
-                }
+        let mut any_rx = false;
+        let packets = esp.poll_payload(&mut |chunk| {
+            if !chunk.is_empty() {
+                any_rx = true;
+                feed_rx_line_bytes(chunk, &mut net, rx_line, &mut rx_discarding);
             }
+        });
+        net.rx_packets = net.rx_packets.wrapping_add(packets);
+        let async_err = esp.take_async_error();
+        if async_err {
+            net.rx_errors = net.rx_errors.wrapping_add(1);
+            net.last_error = -5;
         }
 
         if !esp.is_connected() {
             net.connected = false;
             wifi_joined = false;
             next_retry = kylin_rtos::now_ms();
-            net.last_error = -4;
+            net.last_error = if async_err { -5 } else { -4 };
+            net.disconnects = net.disconnects.wrapping_add(1);
             net.link_up = false;
+            rx_line.clear();
+            rx_discarding = false;
             publish(&net);
             kylin_rtos::sleep_ms(5);
             continue;
@@ -332,6 +384,9 @@ pub extern "C" fn entry(_arg: usize) -> ! {
 
         net.link_up = wifi_joined;
         publish(&net);
-        kylin_rtos::sleep_ms(5);
+        if any_rx {
+            continue;
+        }
+        kylin_rtos::sleep_ms(2);
     }
 }
