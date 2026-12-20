@@ -26,6 +26,13 @@ as the existing Rust/C projects:
 0x08078000  persistent configuration (32 KB)
 ```
 
+Configuration uses two alternating 2 KB slots inside that region
+(`0x08078000` and `0x08078800`). Each saved image carries a wrapping sequence
+number and CRC; save erases/programs the inactive slot, verifies the readback,
+and only then updates RAM. Boot loads the newest valid slot, so a power loss
+during save falls back to the previous configuration. Legacy single-slot images
+in slot A decode as sequence 0 and remain readable.
+
 ## Kernel (`kylin-rtos`)
 
 - Cortex-M3 tasks with separate PSP stacks and saved `r4-r11` + hardware
@@ -93,7 +100,8 @@ bootloader to set `VTOR`.
 ## Host unit tests
 
 The pure firmware logic (fixed NDJSON parser/encoder, ring buffer, desk state
-machine/raw beep) is tested on the host without hardware:
+machine/raw beep, dual-slot config CRC/selection/partial-write recovery) is
+tested on the host without hardware:
 
 ```bash
 cargo test -p kylin-fw-tests
@@ -120,19 +128,33 @@ pack/verify. On a real board it additionally flashes the selftest image with
 ST-LINK, captures the serial `selftest: PASS ...` result, sends the default
 firmware OTA over Ymodem on the same COM port, and verifies the bootloader
 `update OK` message, OTA version, 6 default tasks, disabled selftest command and
-`net tcp` usage line after reboot.
+`net tcp` usage line after reboot. It then starts a temporary Windows TCP
+responder, runs a real `net tcp <local-ip> <port>` transaction end to end and
+checks recovery of the telemetry connection. Use `-SkipNetTcp` on boards
+without WiFi configuration.
 
 ```powershell
 # no board attached: checks, tests and builds only
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -HostOnly
 
 # full board regression (ST-LINK + COM3 + 115200 8N1)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000016
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000017
+
+# full board regression plus a short soak sample (optional)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000017 -SoakMinutes 5 -SoakIntervalSeconds 10
 ```
 
-Pass `-StLinkCli <path>` if ST-LINK Utility is installed elsewhere. Logs and a
-summary are written to `logs/regression-<timestamp>/` (ignored by Git). The
-default OTA version is `0x00000016`; pass a new value for subsequent images.
+Useful options:
+- `-StLinkCli <path>`: ST-LINK Utility CLI path if installed elsewhere.
+- `-TcpTestHost <ip>`: override auto-detected local IPv4 address for `net tcp`.
+- `-SkipNetTcp`: skip the real TCP transaction test.
+- `-SoakMinutes <minutes>` / `-SoakIntervalSeconds <seconds>`: periodic `ps`
+  and `net stat` sampling, stack watermarks, no-`OVERFLOW` check and `soak.csv`
+  / `soak-summary.txt` output.
+
+Logs and a summary are written to `logs/regression-<timestamp>/` (ignored by
+Git). The default OTA version is `0x00000017`; pass a new value for subsequent
+images.
 
 ## Flash and run
 

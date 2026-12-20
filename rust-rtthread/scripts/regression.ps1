@@ -3,7 +3,12 @@ param(
     [string]$ComPort = "COM3",
     [int]$BaudRate = 115200,
     [string]$StLinkCli = "C:\Program Files (x86)\STMicroelectronics\STM32 ST-LINK Utility\ST-LINK Utility\ST-LINK_CLI.exe",
-    [string]$OtaVersion = "0x00000016",
+    [string]$OtaVersion = "0x00000017",
+    [string]$TcpTestHost = "",
+    [int]$TcpTestPort = 19001,
+    [switch]$SkipNetTcp,
+    [double]$SoakMinutes = 0,
+    [int]$SoakIntervalSeconds = 10,
     [switch]$HostOnly,
     [string]$LogDir = ""
 )
@@ -20,6 +25,99 @@ $LogDir = (Resolve-Path -LiteralPath $LogDir).Path
 function Write-Stage([string]$Message) {
     Write-Host "==> $Message"
 }
+
+$tcpCs = @'
+using System;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+
+public static class KylinTcpResponder
+{
+    private static TcpListener listener;
+    private static Thread worker;
+    private static volatile bool done;
+    private static string received = "";
+    private static string failure = "";
+    private static string replyText = "";
+
+    public static void Start(int port, string reply)
+    {
+        replyText = reply;
+        done = false;
+        received = "";
+        failure = "";
+        listener = new TcpListener(IPAddress.Any, port);
+        listener.Start();
+        worker = new Thread(Run);
+        worker.IsBackground = true;
+        worker.Start();
+    }
+
+    private static void Run()
+    {
+        try
+        {
+            using (TcpClient client = listener.AcceptTcpClient())
+            {
+                client.ReceiveTimeout = 5000;
+                using (NetworkStream stream = client.GetStream())
+                {
+                    byte[] buf = new byte[256];
+                    int n = stream.Read(buf, 0, buf.Length);
+                    received = Encoding.ASCII.GetString(buf, 0, n);
+                    byte[] reply = Encoding.ASCII.GetBytes(replyText);
+                    stream.Write(reply, 0, reply.Length);
+                    stream.Flush();
+                    Thread.Sleep(100);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            failure = ex.Message;
+        }
+        finally
+        {
+            done = true;
+            try { listener.Stop(); } catch { }
+        }
+    }
+
+    public static string Wait(int timeoutMs)
+    {
+        if (worker != null)
+        {
+            worker.Join(timeoutMs);
+        }
+        if (!done)
+        {
+            Stop();
+            throw new Exception("TCP responder timed out waiting for board");
+        }
+        if (failure.Length > 0)
+        {
+            throw new Exception("TCP responder failed: " + failure);
+        }
+        return received;
+    }
+
+    public static void Stop()
+    {
+        try
+        {
+            if (listener != null)
+            {
+                listener.Stop();
+            }
+        }
+        catch
+        {
+        }
+    }
+}
+'@
 
 $otaCs = @'
 using System;
@@ -345,9 +443,14 @@ function Invoke-BoardSelftest {
         if ($resetCode -ne 0) {
             throw "ST-LINK reset failed before selftest"
         }
-        $banner = Read-SerialUntil -Port $sp -Pattern 'msh > ' -TimeoutMs 6000
+        Start-Sleep -Milliseconds 700
+        $banner = $sp.ReadExisting()
+        if ($banner -notmatch '\[rtos\].*firmware' -or $banner -notmatch 'msh > ') {
+            $banner += Read-SerialUntil -Port $sp -Pattern 'msh > ' -TimeoutMs 3000
+        }
+        $sp.DiscardInBuffer()
         $sp.Write("selftest`r`n")
-        $selftest = Read-SerialUntil -Port $sp -Pattern 'selftest: (PASS|FAIL)' -TimeoutMs 20000
+        $selftest = Read-SerialUntil -Port $sp -Pattern 'msh > ' -TimeoutMs 20000
         $full = $banner + $selftest
         Set-Content -Path (Join-Path $LogDir "serial-selftest.log") -Value $full -Encoding UTF8
         if ($full -notmatch '\[rtos\].*firmware') {
@@ -389,10 +492,192 @@ function Invoke-BoardOta {
     Write-Host "  $line"
 }
 
+function Get-LocalLanIPv4 {
+    $routes = Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+        Sort-Object { $_.RouteMetric + $_.InterfaceMetric }
+    foreach ($route in $routes) {
+        $addr = Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $route.InterfaceIndex -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
+            Select-Object -First 1
+        if ($addr) {
+            return $addr.IPAddress
+        }
+    }
+    $addr = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } |
+        Select-Object -First 1
+    if ($addr) {
+        return $addr.IPAddress
+    }
+    throw "unable to determine local IPv4 address; pass -TcpTestHost"
+}
+
+function Invoke-BoardNetTcpTest {
+    if ($SkipNetTcp) {
+        Write-Stage "skip net tcp loopback (-SkipNetTcp)"
+        return
+    }
+    $hostAddr = $TcpTestHost
+    if ([string]::IsNullOrWhiteSpace($hostAddr)) {
+        $hostAddr = Get-LocalLanIPv4
+    }
+    Write-Stage "net tcp loopback via ${hostAddr}:$TcpTestPort"
+    if (-not ('KylinTcpResponder' -as [type])) {
+        Add-Type -TypeDefinition $tcpCs
+    }
+
+    $waitSw = [System.Diagnostics.Stopwatch]::StartNew()
+    $before = ""
+    do {
+        $before = Invoke-SerialCommand -Command "net stat" -TimeoutMs 3000
+        if ($before -match 'net stat: link=up' -and $before -match 'socket=connected') {
+            break
+        }
+        if ($waitSw.ElapsedMilliseconds -ge 15000) {
+            break
+        }
+        Start-Sleep -Milliseconds 500
+    } while ($true)
+    if ($before -notmatch 'net stat: link=up') {
+        throw "net tcp requires WiFi link up (check 'net stat' and board config)"
+    }
+    $wasConnected = $before -match 'socket=connected'
+
+    [KylinTcpResponder]::Start($TcpTestPort, "pong from host`r`n")
+    try {
+        $out = Invoke-SerialCommand -Command "net tcp $hostAddr $TcpTestPort" -TimeoutMs 15000
+        if ($out -notmatch 'msh > ') {
+            throw "net tcp: shell did not return a prompt"
+        }
+        if ($out -notmatch ("net: connected " + [regex]::Escape($hostAddr) + ":" + $TcpTestPort)) {
+            throw "net tcp: missing connected line"
+        }
+        if ($out -notmatch 'net: send 18 bytes') {
+            throw "net tcp: missing send 18 bytes line"
+        }
+        if ($out -notmatch 'net: recv 16 bytes: pong from host') {
+            throw "net tcp: missing pong response line"
+        }
+        $received = [KylinTcpResponder]::Wait(5000)
+        $logText = "--- board ---`r`n$out`r`n--- server received ---`r`n$received`r`n"
+        Set-Content -Path (Join-Path $LogDir "serial-net-tcp.log") -Value $logText -Encoding UTF8
+        if ($received.Trim() -ne "hello from kylin") {
+            throw "net tcp: server received '$($received.Trim())' instead of greeting"
+        }
+    } finally {
+        [KylinTcpResponder]::Stop()
+    }
+
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $statOut = ""
+    do {
+        $statOut = Invoke-SerialCommand -Command "net stat" -TimeoutMs 3000
+        if ($statOut -match 'net stat: link=up' -and (-not $wasConnected -or $statOut -match 'socket=connected')) {
+            break
+        }
+        Start-Sleep -Milliseconds 500
+    } while ($sw.ElapsedMilliseconds -lt 10000)
+    Add-Content -Path (Join-Path $LogDir "serial-net-tcp.log") -Value "--- post net stat ---`r`n$statOut"
+    if ($statOut -notmatch 'net stat: link=up') {
+        throw "net tcp: WiFi link did not recover"
+    }
+    if ($wasConnected -and $statOut -notmatch 'socket=connected') {
+        throw "net tcp: telemetry socket did not reconnect"
+    }
+    Write-Host "  server RX: $($received.Trim())"
+    $replyLine = ($out -split "`r?`n" | Where-Object { $_ -match 'net: recv ' } | Select-Object -First 1)
+    Write-Host "  $($replyLine.Trim())"
+}
+
+function Invoke-BoardSoak {
+    if ($SoakMinutes -le 0) {
+        return
+    }
+    if ($SoakIntervalSeconds -lt 1) {
+        $SoakIntervalSeconds = 1
+    }
+    $durationMs = [int]($SoakMinutes * 60000)
+    $intervalMs = $SoakIntervalSeconds * 1000
+    Write-Stage "soak test for $SoakMinutes min (interval $SoakIntervalSeconds s)"
+    $minStacks = @{}
+    $samples = 0
+    $maxDisconnects = 0
+    $maxAttempts = 0
+    $maxTx = 0
+    $csvPath = Join-Path $LogDir "soak.csv"
+    Set-Content -Path $csvPath -Value "elapsed_s,link,socket,tx_frames,tx_errors,dropped,connect_attempts,connect_ok,disconnects,min_stack_free,overflow" -Encoding UTF8
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $durationMs) {
+        $elapsed = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
+        $psOut = Invoke-SerialCommand -Command "ps" -TimeoutMs 3000
+        $netOut = Invoke-SerialCommand -Command "net stat" -TimeoutMs 3000
+        if ($psOut -notmatch 'msh > ' -or $netOut -notmatch 'msh > ') {
+            throw "soak: board shell unresponsive at ${elapsed}s"
+        }
+        if ($psOut -match 'OVERFLOW') {
+            throw "soak: stack OVERFLOW detected at ${elapsed}s"
+        }
+        $tasks = [regex]::Matches($psOut, '(?m)^\s+([a-z]+)\s+prio=\d+\s+base=\d+\s+slice=\d+\s+stack_free=(\d+)\s+used=\d+(\s+OVERFLOW)?\s+state=')
+        if ($tasks.Count -ne 6) {
+            throw "soak: expected 6 default tasks, got $($tasks.Count) at ${elapsed}s"
+        }
+        $sampleMin = [int]::MaxValue
+        foreach ($match in $tasks) {
+            $name = $match.Groups[1].Value
+            $free = [int]$match.Groups[2].Value
+            if ($match.Groups[3].Value -match 'OVERFLOW') {
+                throw "soak: stack OVERFLOW on $name at ${elapsed}s"
+            }
+            if ($free -lt $sampleMin) {
+                $sampleMin = $free
+            }
+            if (-not $minStacks.ContainsKey($name) -or $free -lt $minStacks[$name]) {
+                $minStacks[$name] = $free
+            }
+        }
+        $net = [regex]::Match($netOut, 'net stat: link=(\w+) socket=(\w+) backoff=(\d+) ms last_error=(-?\d+)')
+        $conn = [regex]::Match($netOut, 'connect: attempts=(\d+) ok=(\d+) disconnects=(\d+)')
+        $tx = [regex]::Match($netOut, 'tx: frames=(\d+) errors=(\d+) dropped=(\d+)')
+        if (-not $net.Success -or -not $conn.Success -or -not $tx.Success) {
+            throw "soak: malformed net stat output at ${elapsed}s"
+        }
+        $attempts = [int]$conn.Groups[1].Value
+        $ok = [int]$conn.Groups[2].Value
+        $disc = [int]$conn.Groups[3].Value
+        $frames = [int]$tx.Groups[1].Value
+        $errors = [int]$tx.Groups[2].Value
+        $dropped = [int]$tx.Groups[3].Value
+        if ($disc -gt $maxDisconnects) { $maxDisconnects = $disc }
+        if ($attempts -gt $maxAttempts) { $maxAttempts = $attempts }
+        if ($frames -gt $maxTx) { $maxTx = $frames }
+        $line = "$elapsed,$($net.Groups[1].Value),$($net.Groups[2].Value),$frames,$errors,$dropped,$attempts,$ok,$disc,$sampleMin,0"
+        Add-Content -Path $csvPath -Value $line -Encoding UTF8
+        $samples++
+        Write-Host "  t=${elapsed}s link=$($net.Groups[1].Value) socket=$($net.Groups[2].Value) tx=$frames disc=$disc min_stack_free=$sampleMin"
+        $remaining = $durationMs - $sw.ElapsedMilliseconds
+        if ($remaining -le 0) {
+            break
+        }
+        Start-Sleep -Milliseconds ([int][Math]::Min($intervalMs, $remaining))
+    }
+    $minOverall = ($minStacks.Values | Measure-Object -Minimum).Minimum
+    $stackSummary = ($minStacks.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '
+    Set-Content -Path (Join-Path $LogDir "soak-summary.txt") -Value @(
+        "soak_samples=$samples",
+        "soak_min_stack_free=$minOverall",
+        "soak_max_connect_attempts=$maxAttempts",
+        "soak_max_disconnects=$maxDisconnects",
+        "soak_max_tx_frames=$maxTx",
+        "min_stack_by_task=$stackSummary"
+    ) -Encoding UTF8
+    Write-Host "  samples=$samples min_stack_free=$minOverall max_disconnects=$maxDisconnects max_tx_frames=$maxTx"
+    Write-Host "  stack: $stackSummary"
+}
+
 try {
     $verRaw = $OtaVersion.Trim()
     if ($verRaw -notmatch '^(0x)?([0-9a-fA-F]{1,8})$') {
-        throw "invalid -OtaVersion '$OtaVersion' (expected e.g. 0x00000016)"
+        throw "invalid -OtaVersion '$OtaVersion' (expected e.g. 0x00000017)"
     }
     $verHex = $Matches[2].ToLowerInvariant().PadLeft(8, '0')
     $OtaVersionArg = "0x$verHex"
@@ -482,13 +767,23 @@ try {
         $netOut
     ) -join "`r`n"
     Set-Content -Path (Join-Path $LogDir "serial-post-ota.log") -Value $postLog -Encoding UTF8
-    Set-Content -Path (Join-Path $LogDir "summary.txt") -Value @(
+
+    Invoke-BoardNetTcpTest
+    Invoke-BoardSoak
+    $netTcpResult = if ($SkipNetTcp) { "skipped" } else { "pass" }
+    $summaryLines = @(
         "result=PASS",
         "mode=board",
         "ota_version=$OtaVersionArg",
         "com_port=$ComPort",
-        "default_tasks=$taskCount"
-    ) -Encoding UTF8
+        "default_tasks=$taskCount",
+        "net_tcp=$netTcpResult",
+        "soak_minutes=$SoakMinutes"
+    )
+    if ($SoakMinutes -gt 0) {
+        $summaryLines += Get-Content -Path (Join-Path $LogDir "soak-summary.txt")
+    }
+    Set-Content -Path (Join-Path $LogDir "summary.txt") -Value $summaryLines -Encoding UTF8
     Write-Host "RESULT: PASS (logs: $LogDir)"
     exit 0
 } catch {
