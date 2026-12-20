@@ -7,6 +7,7 @@ use core::cell::UnsafeCell;
 use core::ptr::{read_unaligned, read_volatile, write_volatile};
 
 use crate::board::{clear_bits, print_hex32, puts, rd, set_bits, wr};
+use crate::policy;
 
 const FLASH_KEYR: u32 = 0x4002_2004;
 const FLASH_SR: u32 = 0x4002_200C;
@@ -288,10 +289,11 @@ pub(crate) unsafe fn validate_download(file_size: u32) -> Option<(u32, u32, u32)
 pub(crate) unsafe fn apply_download(image_size: u32, image_crc: u32, version: u32) -> bool {
     let mut meta = meta_read();
     meta.magic = META_MAGIC;
-    meta.state = 2;
+    meta.state = policy::STATE_COPYING;
     meta.image_size = image_size;
     meta.image_crc = image_crc;
     meta.version = version;
+    meta.reserved = [0; 3];
     if !meta_write(&meta) {
         return false;
     }
@@ -303,7 +305,9 @@ pub(crate) unsafe fn apply_download(image_size: u32, image_crc: u32, version: u3
     if crc32(app) != image_crc {
         return false;
     }
-    meta.state = 0;
+    /* Count the first fresh boot; the app must confirm to clear this state. */
+    meta.state = policy::STATE_PENDING_CONFIRM;
+    meta.reserved = [1, 0, 0];
     if !meta_write(&meta) {
         return false;
     }

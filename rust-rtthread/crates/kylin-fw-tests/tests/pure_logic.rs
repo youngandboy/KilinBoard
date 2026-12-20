@@ -11,6 +11,9 @@ mod ring;
 #[path = "../../kylin-fw/src/config_store.rs"]
 mod config_store;
 
+#[path = "../../kylin-boot/src/policy.rs"]
+mod policy;
+
 mod hw {
     use super::*;
 
@@ -269,5 +272,26 @@ mod tests {
         let after_wrap = scan(Some(max_seq), Some(wrapped));
         assert_eq!(after_wrap.active, Some(Slot::B));
         assert!(equal(&after_wrap.config.unwrap(), &wrapped));
+    }
+
+    #[test]
+    fn ota_pending_confirm_policy_retries_then_recovers() {
+        use crate::policy::{pending_action, PendingAction, MAX_BOOT_ATTEMPTS};
+
+        assert_eq!(
+            pending_action(1, false, true),
+            PendingAction::Boot { next_attempts: 2 }
+        );
+        assert_eq!(
+            pending_action(2, false, true),
+            PendingAction::Boot { next_attempts: 3 }
+        );
+        assert_eq!(pending_action(3, false, true), PendingAction::Recover);
+        assert_eq!(
+            pending_action(MAX_BOOT_ATTEMPTS, false, true),
+            PendingAction::Recover
+        );
+        assert_eq!(pending_action(1, true, true), PendingAction::Recover);
+        assert_eq!(pending_action(1, false, false), PendingAction::Recover);
     }
 }

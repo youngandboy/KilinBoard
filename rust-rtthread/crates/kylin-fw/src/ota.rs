@@ -3,6 +3,11 @@ use crate::hw::*;
 pub const OTA_META_BASE: u32 = 0x0800_3800;
 const OTA_META_MAGIC: u32 = 0x4B59_4D45;
 
+/* Keep these values in sync with kylin-boot/src/policy.rs. */
+pub const STATE_IDLE: u32 = 0;
+pub const STATE_UPDATE_REQUEST: u32 = 1;
+pub const STATE_PENDING_CONFIRM: u32 = 3;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct OtaMeta {
@@ -18,7 +23,7 @@ impl OtaMeta {
     pub const fn empty() -> Self {
         OtaMeta {
             magic: OTA_META_MAGIC,
-            state: 0,
+            state: STATE_IDLE,
             image_size: 0,
             image_crc32: 0,
             version: 0,
@@ -81,14 +86,30 @@ unsafe fn program(addr: u32, bytes: &[u8]) -> bool {
     ok
 }
 
-pub fn request_update() -> bool {
-    let mut m = OtaMeta::empty();
-    m.state = 1; // RESTART -> bootloader Ymodem
+fn write_meta(m: &OtaMeta) -> bool {
     let bytes = unsafe {
         core::slice::from_raw_parts(
-            &m as *const OtaMeta as *const u8,
+            m as *const OtaMeta as *const u8,
             core::mem::size_of::<OtaMeta>(),
         )
     };
     unsafe { erase_page(OTA_META_BASE) && program(OTA_META_BASE, bytes) }
+}
+
+pub fn request_update() -> bool {
+    let mut m = OtaMeta::empty();
+    m.state = STATE_UPDATE_REQUEST;
+    write_meta(&m)
+}
+
+/// Clear the bootloader's pending-confirmation state after a healthy start.
+pub fn confirm_boot() -> bool {
+    let mut m = status();
+    if m.state != STATE_PENDING_CONFIRM {
+        return true;
+    }
+    m.magic = OTA_META_MAGIC;
+    m.state = STATE_IDLE;
+    m.reserved = [0; 3];
+    write_meta(&m)
 }
