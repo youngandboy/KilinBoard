@@ -8,6 +8,9 @@ mod protocol;
 #[path = "../../kylin-fw/src/ring.rs"]
 mod ring;
 
+#[path = "../../kylin-fw/src/config_store.rs"]
+mod config_store;
+
 mod hw {
     use super::*;
 
@@ -48,6 +51,9 @@ mod desk;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config_store::{
+        cfg_crc, equal, prepare_save, scan, valid, Config, Slot, CONFIG_SIZE, CONFIG_SLOT_SIZE,
+    };
     use crate::protocol::{encode, parse_command, Command, DeskAction, Telemetry};
     use crate::ring::Ring;
 
@@ -177,5 +183,91 @@ mod tests {
         assert_eq!(hw::BUZZER_OFF.load(Ordering::Relaxed), off_before);
         d.tick(600);
         assert_eq!(hw::BUZZER_OFF.load(Ordering::Relaxed), off_before + 1);
+    }
+
+    fn legacy_config() -> Config {
+        let mut c = Config::defaults();
+        c.crc = cfg_crc(&c);
+        c
+    }
+
+    #[test]
+    fn config_slots_roundtrip_and_pick_newest() {
+        let mut first = Config::defaults();
+        first.port = 9000;
+        let (slot_a, saved_a) = prepare_save(first, scan(None, None));
+        assert_eq!(slot_a, Slot::A);
+        assert_eq!(saved_a.seq, 1);
+        assert!(valid(&saved_a));
+        let bytes = config_store::encode(&saved_a);
+        let decoded = config_store::decode(&bytes).expect("valid slot image");
+        assert!(equal(&decoded, &saved_a));
+
+        let mut second = Config::defaults();
+        second.port = 9001;
+        let (slot_b, saved_b) = prepare_save(second, scan(Some(saved_a), None));
+        assert_eq!(slot_b, Slot::B);
+        assert_eq!(saved_b.seq, 2);
+        let newest = scan(Some(saved_a), Some(saved_b));
+        assert_eq!(newest.active, Some(Slot::B));
+        assert!(equal(&newest.config.unwrap(), &saved_b));
+
+        let only_b = scan(None, Some(saved_b));
+        assert_eq!(only_b.active, Some(Slot::B));
+        assert!(equal(&only_b.config.unwrap(), &saved_b));
+    }
+
+    #[test]
+    fn config_slots_survive_partial_write_and_crc_corruption() {
+        let legacy = legacy_config();
+        assert_eq!(legacy.seq, 0);
+        assert!(valid(&legacy));
+        let (target, updated) = prepare_save(legacy, scan(Some(legacy), None));
+        assert_eq!(target, Slot::B);
+        assert_eq!(updated.seq, 1);
+
+        let full = config_store::encode(&updated);
+        let mut page = [0xFFu8; CONFIG_SLOT_SIZE];
+        page[..20].copy_from_slice(&full[..20]);
+        assert!(config_store::decode(&page[..CONFIG_SIZE]).is_none());
+
+        let fallback = scan(Some(legacy), config_store::decode(&page[..CONFIG_SIZE]));
+        assert_eq!(fallback.active, Some(Slot::A));
+        assert!(equal(&fallback.config.unwrap(), &legacy));
+
+        let mut bad_old = config_store::encode(&legacy);
+        bad_old[10] ^= 0x55;
+        let recovered = scan(config_store::decode(&bad_old), Some(updated));
+        assert_eq!(recovered.active, Some(Slot::B));
+        assert!(equal(&recovered.config.unwrap(), &updated));
+
+        let (fresh_slot, fresh) = prepare_save(legacy, scan(None, None));
+        assert_eq!(fresh_slot, Slot::A);
+        assert_eq!(fresh.seq, 1);
+    }
+
+    #[test]
+    fn config_slots_sequence_advances_across_reset_and_wrap() {
+        let legacy = legacy_config();
+        let (_, saved_b) = prepare_save(Config::defaults(), scan(Some(legacy), None));
+        assert_eq!(saved_b.seq, 1);
+
+        let (target_after_reset, reset_cfg) =
+            prepare_save(Config::defaults(), scan(Some(legacy), Some(saved_b)));
+        assert_eq!(target_after_reset, Slot::A);
+        assert_eq!(reset_cfg.seq, 2);
+        let after_reset = scan(Some(reset_cfg), Some(saved_b));
+        assert_eq!(after_reset.active, Some(Slot::A));
+        assert!(equal(&after_reset.config.unwrap(), &reset_cfg));
+
+        let mut max_seq = Config::defaults();
+        max_seq.seq = 0xFFFF;
+        max_seq.crc = cfg_crc(&max_seq);
+        let (wrap_slot, wrapped) = prepare_save(Config::defaults(), scan(Some(max_seq), None));
+        assert_eq!(wrap_slot, Slot::B);
+        assert_eq!(wrapped.seq, 0);
+        let after_wrap = scan(Some(max_seq), Some(wrapped));
+        assert_eq!(after_wrap.active, Some(Slot::B));
+        assert!(equal(&after_wrap.config.unwrap(), &wrapped));
     }
 }

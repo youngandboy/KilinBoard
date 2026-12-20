@@ -1,70 +1,35 @@
-//! Persistent configuration storage with CRC validation and mutex protection.
+//! Persistent configuration storage with CRC validation, dual-slot atomic
+//! updates and recursive priority-inheriting mutex protection.
+//!
+//! Slot A starts at `STORAGE_BASE`; slot B uses the next 2 KB flash page. Save
+//! always writes the slot that is not currently active, verifies the readback
+//! and only then updates RAM, so a power loss cannot destroy the last good
+//! configuration. Slot `seq` is wrapping and the newer valid CRC wins on boot;
+//! legacy single-slot images at slot A decode with seq 0.
 //!
 //! SAFETY: `CONFIG` is accessed only while `STORAGE_LOCK` is held (or during
-//! single-threaded boot init). Flash raw accesses target the fixed config page
-//! at `STORAGE_BASE`; status bits are polled before/after program/erase.
+//! single-threaded boot init). Flash raw accesses target the two fixed config
+//! pages; status bits are polled before/after program/erase.
 
 use core::cell::UnsafeCell;
-use core::mem::size_of;
-use core::slice;
 
 use kylin_rtos::Mutex;
 
+use crate::config_store::{self, Config, Slot};
 use crate::hw::*;
 
-const MAGIC: u32 = 0x4B59_4C46; // "KYLF"
-const VERSION: u32 = 1;
-const CFG_SIZE: usize = size_of::<Config>();
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Config {
-    pub magic: u32,
-    pub version: u32,
-    pub ssid: [u8; 32],
-    pub pwd: [u8; 64],
-    pub host: [u8; 64],
-    pub port: u16,
-    pub upload_period: u16,
-    pub off_x: i16,
-    pub off_y: i16,
-    pub off_z: i16,
-    pub reserved: u16,
-    pub crc: u32,
-}
+const SLOT_A_BASE: u32 = STORAGE_BASE;
+const SLOT_B_BASE: u32 = STORAGE_BASE + config_store::CONFIG_SLOT_SIZE as u32;
 
 struct ConfigCell(UnsafeCell<Config>);
 unsafe impl Sync for ConfigCell {}
 static CONFIG: ConfigCell = ConfigCell(UnsafeCell::new(Config::defaults()));
 static STORAGE_LOCK: Mutex<()> = Mutex::new(());
 
-impl Config {
-    pub const fn defaults() -> Self {
-        let mut ssid = [0u8; 32];
-        let mut pwd = [0u8; 64];
-        let mut host = [0u8; 64];
-        ssid[0] = 0;
-        pwd[0] = 0;
-        let default_host = b"192.168.1.100";
-        let mut i = 0;
-        while i < default_host.len() {
-            host[i] = default_host[i];
-            i += 1;
-        }
-        Config {
-            magic: MAGIC,
-            version: VERSION,
-            ssid,
-            pwd,
-            host,
-            port: 8080,
-            upload_period: 5,
-            off_x: 0,
-            off_y: 0,
-            off_z: 0,
-            reserved: 0,
-            crc: 0,
-        }
+fn slot_base(slot: Slot) -> u32 {
+    match slot {
+        Slot::A => SLOT_A_BASE,
+        Slot::B => SLOT_B_BASE,
     }
 }
 
@@ -74,26 +39,6 @@ pub fn as_str(buf: &[u8]) -> &str {
         n += 1;
     }
     core::str::from_utf8(&buf[..n]).unwrap_or("")
-}
-
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in bytes {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            crc = if (crc & 1) != 0 {
-                (crc >> 1) ^ 0xEDB8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
-}
-
-fn cfg_crc(cfg: &Config) -> u32 {
-    let bytes = unsafe { slice::from_raw_parts(cfg as *const Config as *const u8, CFG_SIZE - 4) };
-    crc32(bytes)
 }
 
 unsafe fn flash_wait() {
@@ -154,20 +99,29 @@ unsafe fn flash_program(addr: u32, data: &[u8]) -> bool {
     ok
 }
 
-fn load_from_flash() -> Option<Config> {
-    let raw = unsafe { core::ptr::read_unaligned(STORAGE_BASE as *const Config) };
-    if raw.magic != MAGIC || raw.version != VERSION || raw.port == 0 || raw.upload_period == 0 {
-        return None;
+fn read_slot(slot: Slot) -> Option<Config> {
+    let base = slot_base(slot);
+    // SAFETY: both slots are fixed readable flash pages and `decode` validates
+    // magic, version, bounds and CRC before returning a copy.
+    let bytes =
+        unsafe { core::slice::from_raw_parts(base as *const u8, config_store::CONFIG_SIZE) };
+    config_store::decode(bytes)
+}
+
+fn scan_flash() -> config_store::SlotScan {
+    config_store::scan(read_slot(Slot::A), read_slot(Slot::B))
+}
+
+fn verify_slot(slot: Slot, expected: &Config) -> bool {
+    match read_slot(slot) {
+        Some(raw) => config_store::equal(&raw, expected),
+        None => false,
     }
-    if raw.crc != cfg_crc(&raw) {
-        return None;
-    }
-    Some(raw)
 }
 
 pub fn init() {
     let _guard = STORAGE_LOCK.lock();
-    let loaded = load_from_flash().unwrap_or_else(Config::defaults);
+    let loaded = scan_flash().config.unwrap_or_else(Config::defaults);
     unsafe {
         *CONFIG.0.get() = loaded;
     }
@@ -186,21 +140,21 @@ pub fn offsets() -> (i16, i16, i16) {
 fn update<F: FnOnce(&mut Config)>(f: F) {
     let cfg = unsafe { &mut *CONFIG.0.get() };
     f(cfg);
-    cfg.magic = MAGIC;
-    cfg.version = VERSION;
+    cfg.magic = config_store::MAGIC;
+    cfg.version = config_store::VERSION;
 }
 
 pub fn save() -> bool {
     let _guard = STORAGE_LOCK.lock();
-    let mut cfg = get();
-    cfg.magic = MAGIC;
-    cfg.version = VERSION;
-    cfg.crc = cfg_crc(&cfg);
-    let bytes = unsafe { slice::from_raw_parts(&cfg as *const Config as *const u8, CFG_SIZE) };
-    let ok = unsafe { flash_erase_page(STORAGE_BASE) && flash_program(STORAGE_BASE, bytes) };
+    let cfg = get();
+    let (target, updated) = config_store::prepare_save(cfg, scan_flash());
+    let bytes = config_store::encode(&updated);
+    let base = slot_base(target);
+    let ok = unsafe { flash_erase_page(base) && flash_program(base, &bytes) }
+        && verify_slot(target, &updated);
     if ok {
         unsafe {
-            *CONFIG.0.get() = cfg;
+            *CONFIG.0.get() = updated;
         }
     }
     ok

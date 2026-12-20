@@ -2,6 +2,7 @@
 #![no_main]
 #![allow(clippy::needless_range_loop)] // fixed-size driver buffers use explicit indices
 
+mod config_store;
 mod desk;
 mod esp;
 mod hw;
