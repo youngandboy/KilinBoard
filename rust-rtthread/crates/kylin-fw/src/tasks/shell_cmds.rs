@@ -1,9 +1,6 @@
 use core::fmt::Write;
 
-use stm32f1xx_hal::{
-    pac::USART1,
-    serial::Tx,
-};
+use stm32f1xx_hal::{pac::USART1, serial::Tx};
 
 use crate::ipc::*;
 use crate::ota;
@@ -25,13 +22,7 @@ fn sensor_request(tx: &mut Tx<USART1>, req: SensorRequest) -> Option<SensorRespo
 
 fn desk_request(tx: &mut Tx<USART1>, cmd: DeskCommand) -> Option<DeskPublic> {
     while DESK_REPLY.pop(Some(0)).is_some() {}
-    if !DESK_CMD.push(
-        DeskMsg {
-            cmd,
-            reply: true,
-        },
-        Some(1000),
-    ) {
+    if !DESK_CMD.push(DeskMsg { cmd, reply: true }, Some(1000)) {
         let _ = writeln!(tx, "desk service busy");
         return None;
     }
@@ -180,28 +171,26 @@ pub(crate) fn shell_beep<'a>(tx: &mut Tx<USART1>, args: &mut impl Iterator<Item 
 }
 
 pub(crate) fn shell_sensor(tx: &mut Tx<USART1>) {
-    match sensor_request(tx, SensorRequest::ReadAll) {
-        Some(SensorResponse::Reading {
-            ok,
-            temp_x10,
-            humi_x10,
-            light_mv,
-        }) => {
-            if ok {
-                let _ = writeln!(
-                    tx,
-                    "temp={}.{} C, humi={}.{} %, light={} mV",
-                    temp_x10 / 10,
-                    (temp_x10 % 10).abs(),
-                    humi_x10 / 10,
-                    humi_x10 % 10,
-                    light_mv
-                );
-            } else {
-                let _ = writeln!(tx, "sensor: read failed (light={} mV)", light_mv);
-            }
+    if let Some(SensorResponse::Reading {
+        ok,
+        temp_x10,
+        humi_x10,
+        light_mv,
+    }) = sensor_request(tx, SensorRequest::ReadAll)
+    {
+        if ok {
+            let _ = writeln!(
+                tx,
+                "temp={}.{} C, humi={}.{} %, light={} mV",
+                temp_x10 / 10,
+                (temp_x10 % 10).abs(),
+                humi_x10 / 10,
+                humi_x10 % 10,
+                light_mv
+            );
+        } else {
+            let _ = writeln!(tx, "sensor: read failed (light={} mV)", light_mv);
         }
-        _ => {}
     }
 }
 
@@ -229,20 +218,35 @@ pub(crate) fn shell_i2c<'a>(tx: &mut Tx<USART1>, args: &mut impl Iterator<Item =
 
 pub(crate) fn shell_at24<'a>(tx: &mut Tx<USART1>, args: &mut impl Iterator<Item = &'a str>) {
     let Some(op) = args.next() else {
-        let _ = writeln!(tx, "usage: at24 read <addr> <len> | at24 write <addr> <byte...>");
+        let _ = writeln!(
+            tx,
+            "usage: at24 read <addr> <len> | at24 write <addr> <byte...>"
+        );
         return;
     };
-    let Some(addr_s) = args.next() else { return; };
-    let Some(addr) = parse_u8(addr_s) else { return; };
+    let Some(addr_s) = args.next() else {
+        return;
+    };
+    let Some(addr) = parse_u8(addr_s) else {
+        return;
+    };
     if op == "read" {
-        let Some(len_s) = args.next() else { return; };
-        let Ok(len) = len_s.parse::<usize>() else { return; };
+        let Some(len_s) = args.next() else {
+            return;
+        };
+        let Ok(len) = len_s.parse::<usize>() else {
+            return;
+        };
         if len == 0 || len > 32 {
             return;
         }
-        if let Some(SensorResponse::At24Read { ok, len, data }) =
-            sensor_request(tx, SensorRequest::At24Read { addr, len: len as u8 })
-        {
+        if let Some(SensorResponse::At24Read { ok, len, data }) = sensor_request(
+            tx,
+            SensorRequest::At24Read {
+                addr,
+                len: len as u8,
+            },
+        ) {
             if ok {
                 let _ = write!(tx, "at24[0x{:02x}]:", addr);
                 for b in &data[..len as usize] {
@@ -314,9 +318,7 @@ pub(crate) fn shell_adxl<'a>(tx: &mut Tx<USART1>, args: &mut impl Iterator<Item 
             }
         }
         "reset" => {
-            if let Some(SensorResponse::AdxlReset) =
-                sensor_request(tx, SensorRequest::AdxlReset)
-            {
+            if let Some(SensorResponse::AdxlReset) = sensor_request(tx, SensorRequest::AdxlReset) {
                 let _ = writeln!(tx, "adxl: calibration cleared");
             }
         }
@@ -370,8 +372,12 @@ pub(crate) fn shell_cfg<'a>(tx: &mut Tx<USART1>, args: &mut impl Iterator<Item =
             print_cfg(tx);
         }
         "set" => {
-            let Some(key) = args.next() else { return; };
-            let Some(value) = args.next() else { return; };
+            let Some(key) = args.next() else {
+                return;
+            };
+            let Some(value) = args.next() else {
+                return;
+            };
             if storage::set(key, value) {
                 let _ = writeln!(
                     tx,
@@ -391,7 +397,9 @@ pub(crate) fn shell_desk<'a>(tx: &mut Tx<USART1>, args: &mut impl Iterator<Item 
     let sub = args.next().unwrap_or("status");
     let cmd = match sub {
         "mode" => {
-            let Some(m) = args.next() else { return; };
+            let Some(m) = args.next() else {
+                return;
+            };
             let v = match m {
                 "env" => 0,
                 "pomo" => 1,
@@ -406,16 +414,19 @@ pub(crate) fn shell_desk<'a>(tx: &mut Tx<USART1>, args: &mut impl Iterator<Item 
         "ack" => DeskCommand::Ack,
         "beep" => DeskCommand::Beep,
         "mute" => {
-            let v = args
-                .next()
-                .and_then(|s| s.parse::<i32>().ok())
-                .unwrap_or(1);
+            let v = args.next().and_then(|s| s.parse::<i32>().ok()).unwrap_or(1);
             DeskCommand::Mute(v)
         }
         "test" => {
-            let f = args.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(10);
+            let f = args
+                .next()
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(10);
             let b = args.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(5);
-            let s = args.next().and_then(|s| s.parse::<u16>().ok()).unwrap_or(10);
+            let s = args
+                .next()
+                .and_then(|s| s.parse::<u16>().ok())
+                .unwrap_or(10);
             if desk_request(
                 tx,
                 DeskCommand::Test {
@@ -432,7 +443,10 @@ pub(crate) fn shell_desk<'a>(tx: &mut Tx<USART1>, args: &mut impl Iterator<Item 
         }
         "status" => DeskCommand::Status,
         _ => {
-            let _ = writeln!(tx, "usage: desk [status|mode|start|pause|reset|ack|mute|beep|test]");
+            let _ = writeln!(
+                tx,
+                "usage: desk [status|mode|start|pause|reset|ack|mute|beep|test]"
+            );
             return;
         }
     };

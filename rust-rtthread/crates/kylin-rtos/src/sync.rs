@@ -168,6 +168,12 @@ impl<T: Copy, const N: usize> MessageQueue<T, N> {
     }
 }
 
+impl<T: Copy, const N: usize> Default for MessageQueue<T, N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct EventGroup {
     bits: UnsafeCell<u32>,
 }
@@ -236,5 +242,11 @@ impl EventGroup {
             }
             block_current(self.id(), block_ms);
         }
+    }
+}
+
+impl Default for EventGroup {
+    fn default() -> Self {
+        Self::new()
     }
 }

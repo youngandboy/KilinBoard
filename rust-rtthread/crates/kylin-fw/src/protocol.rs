@@ -52,9 +52,9 @@ pub fn encode(buf: &mut String<384>, seq: u32, uptime_s: u32, t: &Telemetry) {
     push_signed_tenths(buf, t.pitch_x10);
     let _ = buf.push_str(",\"roll\":");
     push_signed_tenths(buf, t.roll_x10);
-    let _ = write!(
+    let _ = writeln!(
         buf,
-        ",\"mode\":{},\"phase\":{},\"remain\":{},\"cycles\":{},\"sit\":{},\"alert\":{},\"mute\":{},\"comfort\":{},\"valid\":{}}}\n",
+        ",\"mode\":{},\"phase\":{},\"remain\":{},\"cycles\":{},\"sit\":{},\"alert\":{},\"mute\":{},\"comfort\":{},\"valid\":{}}}",
         t.mode,
         t.phase,
         t.remain,
@@ -150,7 +150,7 @@ pub fn parse_command(line: &str) -> Command {
     }
     if line.contains("\"beep\":") {
         let ms = find_int(line, "\"beep\":").unwrap_or(120);
-        let ms = if ms < 1 { 1 } else if ms > 5000 { 5000 } else { ms };
+        let ms = ms.clamp(1, 5000);
         return Command::Beep(ms as u16);
     }
     if line.contains("\"period\":") {

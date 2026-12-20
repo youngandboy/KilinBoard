@@ -1,10 +1,7 @@
 use core::fmt::Write;
 
 use heapless::String;
-use stm32f1xx_hal::{
-    pac::USART1,
-    serial::Tx,
-};
+use stm32f1xx_hal::{pac::USART1, serial::Tx};
 
 use crate::hw;
 use crate::ipc::*;
@@ -15,7 +12,9 @@ use super::shell_cmds::*;
 
 fn handle_command(tx: &mut Tx<USART1>, line: &str) {
     let mut args = line.split_whitespace();
-    let Some(cmd) = args.next() else { return; };
+    let Some(cmd) = args.next() else {
+        return;
+    };
     match cmd {
         "help" => {
             let _ = writeln!(
@@ -100,7 +99,10 @@ fn handle_command(tx: &mut Tx<USART1>, line: &str) {
                 crate::tasks::supervisor::set_feed_enabled(false);
                 let _ = writeln!(tx, "wdt: feed disabled, reset expected in ~5 s");
             } else {
-                let _ = writeln!(tx, "usage: wdt test   (stop feeding IWDG, expect reset in ~5 s)");
+                let _ = writeln!(
+                    tx,
+                    "usage: wdt test   (stop feeding IWDG, expect reset in ~5 s)"
+                );
             }
         }
         "desk" => shell_desk(tx, &mut args),

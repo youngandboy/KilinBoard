@@ -27,7 +27,7 @@ pub const NVIC_ISER0: u32 = 0xE000_E100;
 pub const SPI1_BASE: u32 = 0x4001_3000;
 pub const SPI1_DR: u32 = SPI1_BASE + 0x0C;
 pub const SPI1_SR: u32 = SPI1_BASE + 0x08;
-pub const SPI1_CR1: u32 = SPI1_BASE + 0x00;
+pub const SPI1_CR1: u32 = SPI1_BASE;
 pub const SPI1_CR2: u32 = SPI1_BASE + 0x04;
 
 pub const DMA1_BASE: u32 = 0x4002_0000;
@@ -142,10 +142,11 @@ pub const ADXL_CS_PIN: u8 = 4;
 #[inline]
 pub unsafe fn board_gpio_init() {
     /* Enable GPIO clocks, AFIO, SPI1, ADC1. HAL split enables some of these,
-       but keep this explicit for raw peripherals. */
-    set_bits(RCC_APB2ENR,
-              (1 << 0) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) |
-              (1 << 9) | (1 << 12));
+    but keep this explicit for raw peripherals. */
+    set_bits(
+        RCC_APB2ENR,
+        (1 << 0) | (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 9) | (1 << 12),
+    );
     set_bits(RCC_AHBENR, 1 << 0);
 
     /* LEDs: push-pull output, start off (high). */
@@ -198,10 +199,18 @@ pub unsafe fn leds_set_mask(mask: u8) {
 #[inline]
 pub unsafe fn keys_read_mask() -> u8 {
     let mut mask = 0u8;
-    if !gpio_get(KEY1_PORT, KEY1_PIN) { mask |= 1; }
-    if !gpio_get(KEY2_PORT, KEY2_PIN) { mask |= 2; }
-    if !gpio_get(KEY3_PORT, KEY3_PIN) { mask |= 4; }
-    if !gpio_get(KEY4_PORT, KEY4_PIN) { mask |= 8; }
+    if !gpio_get(KEY1_PORT, KEY1_PIN) {
+        mask |= 1;
+    }
+    if !gpio_get(KEY2_PORT, KEY2_PIN) {
+        mask |= 2;
+    }
+    if !gpio_get(KEY3_PORT, KEY3_PIN) {
+        mask |= 4;
+    }
+    if !gpio_get(KEY4_PORT, KEY4_PIN) {
+        mask |= 8;
+    }
     mask
 }
 

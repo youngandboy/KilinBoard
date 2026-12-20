@@ -64,7 +64,11 @@ unsafe fn program(addr: u32, bytes: &[u8]) -> bool {
     let mut i = 0usize;
     while i < bytes.len() {
         let lo = bytes[i] as u16;
-        let hi = if i + 1 < bytes.len() { bytes[i + 1] as u16 } else { 0xFF };
+        let hi = if i + 1 < bytes.len() {
+            bytes[i + 1] as u16
+        } else {
+            0xFF
+        };
         core::ptr::write_volatile((addr + i as u32) as *mut u16, lo | (hi << 8));
         flash_wait();
         wr(FLASH_SR, 0x34);
@@ -81,7 +85,10 @@ pub fn request_update() -> bool {
     let mut m = OtaMeta::empty();
     m.state = 1; // RESTART -> bootloader Ymodem
     let bytes = unsafe {
-        core::slice::from_raw_parts(&m as *const OtaMeta as *const u8, core::mem::size_of::<OtaMeta>())
+        core::slice::from_raw_parts(
+            &m as *const OtaMeta as *const u8,
+            core::mem::size_of::<OtaMeta>(),
+        )
     };
     unsafe { erase_page(OTA_META_BASE) && program(OTA_META_BASE, bytes) }
 }

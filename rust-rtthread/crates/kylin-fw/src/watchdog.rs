@@ -1,7 +1,7 @@
 use crate::hw::{rd, set_bits, wr};
 
 const IWDG_BASE: u32 = 0x4000_3000;
-const KR: u32 = IWDG_BASE + 0x00;
+const KR: u32 = IWDG_BASE;
 const PR: u32 = IWDG_BASE + 0x04;
 const RLR: u32 = IWDG_BASE + 0x08;
 const SR: u32 = IWDG_BASE + 0x0C;

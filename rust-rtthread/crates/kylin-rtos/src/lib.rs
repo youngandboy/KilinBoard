@@ -1,4 +1,5 @@
 #![no_std]
+#![allow(clippy::needless_range_loop)] // fixed task-table scans index parallel arrays
 //! Small preemptive RTOS kernel for Cortex-M3.
 //!
 //! # Invariants
@@ -362,7 +363,7 @@ fn schedule() {
 unsafe fn init_stack(slot: usize, entry: extern "C" fn(usize) -> !, arg: usize) -> u32 {
     let base = stack_base(slot) as usize;
     /* Fill the unused stack area with a known pattern so task_info() can
-       report high-water stack usage and detect guard-area overflow. */
+    report high-water stack usage and detect guard-area overflow. */
     ptr::write_bytes(base as *mut u8, STACK_FILL, STACK_SIZE);
     let mut sp = (base + STACK_SIZE) & !7usize;
     sp -= 32; /* hardware exception frame: r0-r3, r12, lr, pc, xpsr */
@@ -427,7 +428,12 @@ pub fn init(syst: &mut cortex_m::peripheral::SYST) {
     }
 }
 
-pub fn spawn(name: &'static str, priority: u8, entry: extern "C" fn(usize) -> !, arg: usize) -> bool {
+pub fn spawn(
+    name: &'static str,
+    priority: u8,
+    entry: extern "C" fn(usize) -> !,
+    arg: usize,
+) -> bool {
     let ok = interrupt::free(|_| {
         let ts = tasks_mut();
         for i in 0..MAX_TASKS {
@@ -491,14 +497,15 @@ fn SysTick() {
     let mut woke_any = false;
     for i in 0..MAX_TASKS {
         let t = &mut ts[i];
-        if t.state == TaskState::Blocked && t.wake_tick != u32::MAX {
-            if now.wrapping_sub(t.wake_tick) as i32 >= 0 {
-                t.state = TaskState::Ready;
-                t.wait_channel = 0;
-                t.wake_tick = u32::MAX;
-                t.slice = TIME_SLICE_TICKS;
-                woke_any = true;
-            }
+        if t.state == TaskState::Blocked
+            && t.wake_tick != u32::MAX
+            && now.wrapping_sub(t.wake_tick) as i32 >= 0
+        {
+            t.state = TaskState::Ready;
+            t.wait_channel = 0;
+            t.wake_tick = u32::MAX;
+            t.slice = TIME_SLICE_TICKS;
+            woke_any = true;
         }
     }
     if woke_any {
@@ -558,7 +565,8 @@ global_asm!(
 
 /// PendSV body: save the outgoing PSP and return the incoming task's PSP.
 ///
-/// SAFETY: invoked only from the PendSV handler with `old_psp` pointing at the
+/// # Safety
+/// Invoked only from the PendSV handler with `old_psp` pointing at the
 /// outgoing task's saved r4-r11 frame on PSP.
 #[no_mangle]
 pub unsafe extern "C" fn pendsv_switch(old_psp: u32) -> u32 {
@@ -636,8 +644,8 @@ pub fn task_info() -> [TaskInfo; MAX_TASKS] {
                 let base = stack_base(i) as *const u8;
                 let mut free = 0usize;
                 /* Stacks grow downward: untouched bytes at the low end still
-                   contain STACK_FILL. The first non-fill byte marks the deepest
-                   stack use. */
+                contain STACK_FILL. The first non-fill byte marks the deepest
+                stack use. */
                 while free < STACK_SIZE && unsafe { *base.add(free) } == STACK_FILL {
                     free += 1;
                 }

@@ -74,13 +74,21 @@ fn crc16(data: &[u8]) -> u16 {
     for &b in data {
         crc ^= (b as u16) << 8;
         for _ in 0..8 {
-            crc = if crc & 0x8000 != 0 { (crc << 1) ^ 0x1021 } else { crc << 1 };
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
         }
     }
     crc
 }
 
-fn wait_byte(port: &mut Box<dyn serialport::SerialPort>, wanted: u8, timeout: Duration) -> Result<(), String> {
+fn wait_byte(
+    port: &mut Box<dyn serialport::SerialPort>,
+    wanted: u8,
+    timeout: Duration,
+) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     let mut b = [0u8; 1];
     while Instant::now() < deadline {
@@ -99,20 +107,23 @@ fn read_ack(port: &mut Box<dyn serialport::SerialPort>, timeout: Duration) -> Re
     let deadline = Instant::now() + timeout;
     let mut b = [0u8; 1];
     while Instant::now() < deadline {
-        match port.read(&mut b) {
-            Ok(1) => match b[0] {
+        if let Ok(1) = port.read(&mut b) {
+            match b[0] {
                 0x06 => return Ok(()),
                 0x15 => return Err("NAK".into()),
                 0x18 => return Err("CAN".into()),
                 _ => {}
-            },
-            _ => {}
+            }
         }
     }
     Err("ACK timeout".into())
 }
 
-fn send_packet(port: &mut Box<dyn serialport::SerialPort>, seq: u8, data: &[u8]) -> Result<(), String> {
+fn send_packet(
+    port: &mut Box<dyn serialport::SerialPort>,
+    seq: u8,
+    data: &[u8],
+) -> Result<(), String> {
     let mut packet = Vec::with_capacity(3 + data.len() + 2);
     packet.push(if data.len() == 1024 { 0x02 } else { 0x01 });
     packet.push(seq);

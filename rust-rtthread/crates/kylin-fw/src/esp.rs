@@ -1,10 +1,7 @@
 use core::fmt::Write;
 
 use heapless::String;
-use stm32f1xx_hal::{
-    pac::USART2,
-    serial::Tx,
-};
+use stm32f1xx_hal::{pac::USART2, serial::Tx};
 
 use crate::hw;
 use crate::time;
@@ -196,7 +193,7 @@ impl Esp {
             let mut keep = 0usize;
             let max_keep = (marker.len() - 1).min(self.rxlen);
             for k in 1..=max_keep {
-                if &self.rxbuf[self.rxlen - k..self.rxlen] == &marker[..k] {
+                if self.rxbuf[self.rxlen - k..self.rxlen] == marker[..k] {
                     keep = k;
                 }
             }
@@ -217,7 +214,9 @@ impl Esp {
                 break;
             }
         }
-        let Some(colon) = colon else { return false; };
+        let Some(colon) = colon else {
+            return false;
+        };
         let mut len = 0usize;
         for &b in &self.rxbuf[marker.len()..colon] {
             if b.is_ascii_digit() {

@@ -126,7 +126,9 @@ impl Desk {
     }
 
     pub fn beep_stop(&mut self) {
-        unsafe { hw::buzzer_off(); }
+        unsafe {
+            hw::buzzer_off();
+        }
         self.beep_active = false;
         self.beep_index = 0;
         self.raw_beep_active = false;
@@ -135,12 +137,14 @@ impl Desk {
 
     /* Explicit beep command (web beep button / shell beep), independent of mute. */
     pub fn beep_raw(&mut self, ms: u32) {
-        let ms = if ms < 1 { 1 } else if ms > 5000 { 5000 } else { ms };
+        let ms = ms.clamp(1, 5000);
         let now = time::now_ms();
         self.beep_stop();
         self.raw_beep_active = true;
         self.raw_beep_until = now.wrapping_add(ms);
-        unsafe { hw::buzzer_on(); }
+        unsafe {
+            hw::buzzer_on();
+        }
     }
 
     fn beep_start(&mut self, pattern: &'static [u16]) {
@@ -156,7 +160,9 @@ impl Desk {
     fn beep_tick(&mut self, now: u32) {
         if self.raw_beep_active {
             if (now.wrapping_sub(self.raw_beep_until) as i32) >= 0 {
-                unsafe { hw::buzzer_off(); }
+                unsafe {
+                    hw::buzzer_off();
+                }
                 self.raw_beep_active = false;
             }
             return;
@@ -172,9 +178,13 @@ impl Desk {
             return;
         }
         if (self.beep_index & 1) == 0 {
-            unsafe { hw::buzzer_on(); }
+            unsafe {
+                hw::buzzer_on();
+            }
         } else {
-            unsafe { hw::buzzer_off(); }
+            unsafe {
+                hw::buzzer_off();
+            }
         }
         self.beep_next = now + self.beep_pattern[self.beep_index] as u32;
         self.beep_index += 1;
@@ -216,7 +226,10 @@ impl Desk {
         if !self.running {
             return;
         }
-        if matches!(self.phase, PomodoroPhase::Focus | PomodoroPhase::Break | PomodoroPhase::LongBreak) {
+        if matches!(
+            self.phase,
+            PomodoroPhase::Focus | PomodoroPhase::Break | PomodoroPhase::LongBreak
+        ) {
             let remain = self.phase_end.saturating_sub(now).saturating_add(999) / 1000;
             self.remain_s = remain as u16;
             self.resume_phase = self.phase;
@@ -231,7 +244,7 @@ impl Desk {
             PomodoroPhase::Focus => {
                 self.focus_done = self.focus_done.saturating_add(1);
                 self.beep_start(BEEP_TRIPLE);
-                if self.focus_done % 4 == 0 {
+                if self.focus_done.is_multiple_of(4) {
                     self.set_phase(PomodoroPhase::LongBreak, self.long_s, now);
                 } else {
                     self.set_phase(PomodoroPhase::Break, self.break_s, now);
@@ -369,8 +382,17 @@ impl Desk {
         true
     }
 
-    pub fn process_sensor(&mut self, temp_x10: i16, humi_x10: u16,
-                          ax: i16, ay: i16, az: i16, valid: u8, now: u32) {
+    #[allow(clippy::too_many_arguments)]
+    pub fn process_sensor(
+        &mut self,
+        temp_x10: i16,
+        humi_x10: u16,
+        ax: i16,
+        ay: i16,
+        az: i16,
+        valid: u8,
+        now: u32,
+    ) {
         if (valid & 0x03) != 0x03 {
             self.comfort = Comfort::Unknown;
         } else if temp_x10 > 280 {
@@ -433,7 +455,11 @@ impl Desk {
 
     pub fn led_mask(&self, now: u32) -> u8 {
         if (now.wrapping_sub(self.mode_flash_until) as i32) < 0 {
-            return if ((now.wrapping_sub(self.mode_flash_start) / 150) & 1) != 0 { LED_ALL } else { 0 };
+            return if ((now.wrapping_sub(self.mode_flash_start) / 150) & 1) != 0 {
+                LED_ALL
+            } else {
+                0
+            };
         }
         match self.mode {
             DeskMode::Environment => match self.comfort {
@@ -442,28 +468,46 @@ impl Desk {
                 Comfort::Cold => LED_BLUE,
                 Comfort::Dry | Comfort::Humid => LED_YELLOW,
                 Comfort::Unknown => {
-                    if ((now / 500) & 1) != 0 { LED_ALL } else { 0 }
+                    if ((now / 500) & 1) != 0 {
+                        LED_ALL
+                    } else {
+                        0
+                    }
                 }
             },
             DeskMode::Pomodoro => match self.phase {
                 PomodoroPhase::Focus => {
                     let used = self.focus_s.saturating_sub(self.remain_s) as u32;
                     let mut lit = 1 + (used * 3) / self.focus_s.max(1) as u32;
-                    if lit > 4 { lit = 4; }
+                    if lit > 4 {
+                        lit = 4;
+                    }
                     ((1u32 << lit) - 1) as u8
                 }
                 PomodoroPhase::Paused => {
-                    if ((now / 500) & 1) != 0 { LED_YELLOW } else { 0 }
+                    if ((now / 500) & 1) != 0 {
+                        LED_YELLOW
+                    } else {
+                        0
+                    }
                 }
                 PomodoroPhase::Break => LED_BLUE,
                 PomodoroPhase::LongBreak => {
-                    if ((now / 500) & 1) != 0 { LED_BLUE } else { 0 }
+                    if ((now / 500) & 1) != 0 {
+                        LED_BLUE
+                    } else {
+                        0
+                    }
                 }
                 PomodoroPhase::Idle => 0,
             },
             DeskMode::Sedentary => {
                 if self.sit_alert {
-                    if ((now / 500) & 1) != 0 { LED_RED } else { 0 }
+                    if ((now / 500) & 1) != 0 {
+                        LED_RED
+                    } else {
+                        0
+                    }
                 } else if self.sit_s >= self.sit_warn_s {
                     LED_YELLOW
                 } else {

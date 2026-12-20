@@ -89,7 +89,10 @@ async fn board_reader(stream: TcpStream, addr: SocketAddr, shared: Shared) {
         let mut data: Value = match serde_json::from_str(&line) {
             Ok(v) => v,
             Err(_) => {
-                println!("[board] bad json: {}", line.chars().take(120).collect::<String>());
+                println!(
+                    "[board] bad json: {}",
+                    line.chars().take(120).collect::<String>()
+                );
                 continue;
             }
         };
@@ -162,12 +165,18 @@ async fn api_cmd(State(shared): State<Shared>, Json(cmd): Json<Value>) -> impl I
     let line = match serde_json::to_string(&cmd) {
         Ok(s) => s,
         Err(_) => {
-            return (StatusCode::BAD_REQUEST, Json(json!({"ok": false, "error": "bad json"})));
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"ok": false, "error": "bad json"})),
+            );
         }
     };
     let tx = { shared.lock().await.cmd_tx.clone() };
     let Some(tx) = tx else {
-        return (StatusCode::CONFLICT, Json(json!({"ok": false, "message": "board not connected"})));
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({"ok": false, "message": "board not connected"})),
+        );
     };
     match tx.send(line.clone()).await {
         Ok(_) => {
@@ -178,7 +187,10 @@ async fn api_cmd(State(shared): State<Shared>, Json(cmd): Json<Value>) -> impl I
             println!("[cmd] {line}");
             (StatusCode::OK, Json(json!({"ok": true, "message": line})))
         }
-        Err(_) => (StatusCode::CONFLICT, Json(json!({"ok": false, "message": "send failed"}))),
+        Err(_) => (
+            StatusCode::CONFLICT,
+            Json(json!({"ok": false, "message": "send failed"})),
+        ),
     }
 }
 

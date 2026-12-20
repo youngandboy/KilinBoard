@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+#![allow(clippy::needless_range_loop)] // fixed-size driver buffers use explicit indices
 
 mod desk;
 mod esp;
@@ -9,9 +10,9 @@ mod ota;
 mod owned;
 mod protocol;
 mod ring;
-mod sensors;
 #[cfg(feature = "selftest")]
 mod selftest;
+mod sensors;
 mod storage;
 mod tasks;
 mod time;

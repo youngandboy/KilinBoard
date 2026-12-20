@@ -136,7 +136,11 @@ unsafe fn flash_program(addr: u32, data: &[u8]) -> bool {
     let mut i = 0usize;
     while i < data.len() {
         let lo = data[i] as u16;
-        let hi = if i + 1 < data.len() { data[i + 1] as u16 } else { 0xFF };
+        let hi = if i + 1 < data.len() {
+            data[i + 1] as u16
+        } else {
+            0xFF
+        };
         let half = lo | (hi << 8);
         core::ptr::write_volatile((addr + i as u32) as *mut u16, half);
         flash_wait();

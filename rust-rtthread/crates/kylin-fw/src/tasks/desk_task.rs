@@ -2,7 +2,14 @@ use crate::desk::Desk;
 use crate::hw;
 use crate::ipc::*;
 
-fn process_keys(desk: &mut Desk, keys_stable: &mut u8, debounce: &mut [u8; 4], manual_led: &mut Option<u8>, last_scan: &mut u32, now: u32) {
+fn process_keys(
+    desk: &mut Desk,
+    keys_stable: &mut u8,
+    debounce: &mut [u8; 4],
+    manual_led: &mut Option<u8>,
+    last_scan: &mut u32,
+    now: u32,
+) {
     if kylin_rtos::elapsed_ms(*last_scan) < 10 {
         return;
     }
@@ -31,7 +38,9 @@ fn process_keys(desk: &mut Desk, keys_stable: &mut u8, debounce: &mut [u8; 4], m
 fn apply_leds(mask: u8, last_led: &mut u8) {
     let mask = mask & 0x0F;
     if mask != *last_led {
-        unsafe { hw::leds_set_mask(mask); }
+        unsafe {
+            hw::leds_set_mask(mask);
+        }
         *last_led = mask;
     }
 }

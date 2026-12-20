@@ -16,7 +16,7 @@ const ADC1_BASE: u32 = 0x4001_2400;
 pub unsafe fn light_init() {
     let cr2 = ADC1_BASE + 0x08;
     let cr1 = ADC1_BASE + 0x04;
-    let sr = ADC1_BASE + 0x00;
+    let sr = ADC1_BASE;
     let dr = ADC1_BASE + 0x4C;
     set_bits(RCC_APB2ENR, 1 << 9);
     gpio_set_mode(GPIOC_BASE, 3, 0x0); // PC3 analog input
@@ -42,7 +42,7 @@ pub unsafe fn light_init() {
 
 pub unsafe fn light_read_mv() -> u16 {
     let cr2 = ADC1_BASE + 0x08;
-    let sr = ADC1_BASE + 0x00;
+    let sr = ADC1_BASE;
     let dr = ADC1_BASE + 0x4C;
     set_bits(cr2, 1 << 22); // SWSTART
     while (rd(cr2) & (1 << 22)) != 0 {}
@@ -76,7 +76,7 @@ pub fn sht20_read(i2c: &mut I2c<I2C2>, temp_x10: &mut i16, humi_x10: &mut u16) -
     let temp_x100 = -4685i32 + ((17572u32 * raw_t) / 65536) as i32;
     let humi_x100 = -600i32 + ((12500u32 * raw_h) / 65536) as i32;
 
-    if temp_x100 < -4000 || temp_x100 > 12500 || humi_x100 < 0 || humi_x100 > 10000 {
+    if !(-4000..=12500).contains(&temp_x100) || !(0..=10000).contains(&humi_x100) {
         return false;
     }
     *temp_x10 = (temp_x100 / 10) as i16;
@@ -160,8 +160,10 @@ unsafe fn spi_init() {
     adxl_cs_high();
     wr(SPI1_CR1, 0);
     /* Master, software NSS, mode 3, 8-bit, PCLK2/16 = 4.5 MHz. */
-    wr(SPI1_CR1, (1 << 2) | (1 << 9) | (1 << 8) | (1 << 1) | (1 << 0) |
-                 (0x3 << 3) | (1 << 6));
+    wr(
+        SPI1_CR1,
+        (1 << 2) | (1 << 9) | (1 << 8) | (1 << 1) | (1 << 0) | (0x3 << 3) | (1 << 6),
+    );
 }
 
 impl Adxl {
@@ -173,7 +175,9 @@ impl Adxl {
             off_z: oz,
             ready: false,
         };
-        unsafe { spi_init(); }
+        unsafe {
+            spi_init();
+        }
         a.ready = a.init_device();
         a
     }
@@ -205,7 +209,10 @@ impl Adxl {
     }
 
     pub fn read_id(&mut self) -> (u8, u8) {
-        (self.read_reg(ADXL_REG_DEVID_AD), self.read_reg(ADXL_REG_PARTID))
+        (
+            self.read_reg(ADXL_REG_DEVID_AD),
+            self.read_reg(ADXL_REG_PARTID),
+        )
     }
 
     fn read_reg(&mut self, reg: u8) -> u8 {
@@ -264,7 +271,7 @@ impl Adxl {
         for _ in 0..n {
             let raw = self.read_raw();
             /* read_raw already subtracts the active offsets; add them back so
-               recalibration uses the sensor's raw values. */
+            recalibration uses the sensor's raw values. */
             sx += raw.x_mg as i32 + self.off_x as i32;
             sy += raw.y_mg as i32 + self.off_y as i32;
             sz += raw.z_mg as i32 + self.off_z as i32;
@@ -297,7 +304,9 @@ impl Adxl {
         let lo = self.read_reg(ADXL_REG_FIFO_L);
         let hi = self.read_reg(ADXL_REG_FIFO_L + 1);
         let mut count = (lo as usize) | (((hi & 0x03) as usize) << 8);
-        if count > 16 { count = 16; }
+        if count > 16 {
+            count = 16;
+        }
 
         let mut raw = [0u8; 96];
         if count > 0 {
@@ -379,18 +388,19 @@ impl Adxl {
 
 /* atan(i/64) in tenths of a degree, i = 0..64. */
 const ATAN_TAB: [i16; 65] = [
-    0, 9, 18, 27, 36, 45, 54, 62, 71, 80, 89, 98, 106, 115, 123, 132,
-    140, 149, 157, 165, 174, 182, 190, 198, 206, 213, 221, 229, 236, 244,
-    251, 258, 266, 273, 280, 287, 294, 300, 307, 314, 320, 326, 333, 339,
-    345, 351, 357, 363, 369, 374, 380, 386, 391, 396, 402, 407, 412, 417,
-    422, 427, 432, 436, 441, 445, 450,
+    0, 9, 18, 27, 36, 45, 54, 62, 71, 80, 89, 98, 106, 115, 123, 132, 140, 149, 157, 165, 174, 182,
+    190, 198, 206, 213, 221, 229, 236, 244, 251, 258, 266, 273, 280, 287, 294, 300, 307, 314, 320,
+    326, 333, 339, 345, 351, 357, 363, 369, 374, 380, 386, 391, 396, 402, 407, 412, 417, 422, 427,
+    432, 436, 441, 445, 450,
 ];
 
 fn isqrt(v: u32) -> u32 {
     let mut result = 0u32;
     let mut bit = 1u32 << 30;
     let mut value = v;
-    while bit > value { bit >>= 2; }
+    while bit > value {
+        bit >>= 2;
+    }
     while bit != 0 {
         if value >= result + bit {
             value -= result + bit;
@@ -406,15 +416,21 @@ fn isqrt(v: u32) -> u32 {
 pub fn atan2_x10(y: i32, x: i32) -> i16 {
     let ax = x.unsigned_abs();
     let ay = y.unsigned_abs();
-    if ax == 0 && ay == 0 { return 0; }
+    if ax == 0 && ay == 0 {
+        return 0;
+    }
     let mut angle: i32;
     if ax >= ay {
         angle = ATAN_TAB[((ay * 64) / ax) as usize] as i32;
     } else {
         angle = 900 - ATAN_TAB[((ax * 64) / ay) as usize] as i32;
     }
-    if x < 0 { angle = 1800 - angle; }
-    if y < 0 { angle = -angle; }
+    if x < 0 {
+        angle = 1800 - angle;
+    }
+    if y < 0 {
+        angle = -angle;
+    }
     angle as i16
 }
 

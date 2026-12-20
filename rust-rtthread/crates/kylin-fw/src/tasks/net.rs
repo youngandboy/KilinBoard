@@ -65,13 +65,7 @@ fn handle_line(line: &str, net: &mut NetPublic) {
                 DeskAction::Mute(v) => DeskCommand::Mute(v),
                 DeskAction::Beep => DeskCommand::Beep,
             };
-            if !DESK_CMD.push(
-                DeskMsg {
-                    cmd,
-                    reply: false,
-                },
-                Some(100),
-            ) {
+            if !DESK_CMD.push(DeskMsg { cmd, reply: false }, Some(100)) {
                 net.dropped = net.dropped.wrapping_add(1);
             }
         }
