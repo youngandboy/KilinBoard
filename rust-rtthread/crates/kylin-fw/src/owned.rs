@@ -27,8 +27,8 @@ impl<T> Owned<T> {
         *self.0.get() = Some(value);
     }
 
-    pub unsafe fn take(&self) -> T {
-        (*self.0.get()).take().expect("owned peripheral already taken")
+    pub unsafe fn take(&self) -> Option<T> {
+        (*self.0.get()).take()
     }
 }
 

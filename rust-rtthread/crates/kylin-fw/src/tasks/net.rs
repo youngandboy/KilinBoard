@@ -126,7 +126,12 @@ fn attempt_connect(
 }
 
 pub extern "C" fn entry(_arg: usize) -> ! {
-    let mut esp = unsafe { ESP_DEV.take() };
+    // SAFETY: net task is the single consumer of ESP_DEV.
+    let Some(mut esp) = (unsafe { ESP_DEV.take() }) else {
+        loop {
+            cortex_m::asm::wfi();
+        }
+    };
     let mut net = NetPublic::EMPTY;
     let mut wifi_joined = false;
     let mut next_retry = 0u32;
@@ -147,6 +152,7 @@ pub extern "C" fn entry(_arg: usize) -> ! {
             backoff = 1000;
             net.backoff_ms = 1000;
             net.connected = false;
+            net.link_up = false;
             net.last_error = 0;
         }
 
@@ -165,12 +171,14 @@ pub extern "C" fn entry(_arg: usize) -> ! {
                     net.connected = true;
                 }
             }
+            net.link_up = wifi_joined;
             publish(&net);
             kylin_rtos::sleep_ms(5);
             continue;
         }
 
         net.connected = true;
+        net.link_up = true;
 
         let mut payload = String::<192>::new();
         while esp.poll_payload(&mut payload) {
@@ -188,6 +196,7 @@ pub extern "C" fn entry(_arg: usize) -> ! {
             wifi_joined = false;
             next_retry = kylin_rtos::now_ms();
             net.last_error = -4;
+            net.link_up = false;
             publish(&net);
             kylin_rtos::sleep_ms(5);
             continue;
@@ -236,10 +245,12 @@ pub extern "C" fn entry(_arg: usize) -> ! {
                 backoff = (backoff * 2).min(30000);
                 net.backoff_ms = backoff;
                 net.connected = false;
+                net.link_up = false;
             }
             net.last_tx = now;
         }
 
+        net.link_up = wifi_joined;
         publish(&net);
         kylin_rtos::sleep_ms(5);
     }

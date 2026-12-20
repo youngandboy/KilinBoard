@@ -8,6 +8,7 @@ mod ipc;
 mod ota;
 mod owned;
 mod protocol;
+mod ring;
 mod sensors;
 mod storage;
 mod tasks;
@@ -31,8 +32,16 @@ use owned::{SensorBus, ESP_DEV, SENSOR_BUS, SHELL_TX};
 
 #[entry]
 fn main() -> ! {
-    let dp = pac::Peripherals::take().unwrap();
-    let mut cp = cortex_m::Peripherals::take().unwrap();
+    let Some(dp) = pac::Peripherals::take() else {
+        loop {
+            cortex_m::asm::wfi();
+        }
+    };
+    let Some(mut cp) = cortex_m::Peripherals::take() else {
+        loop {
+            cortex_m::asm::wfi();
+        }
+    };
 
     let mut flash = dp.FLASH.constrain();
     let mut rcc = dp.RCC.freeze(
@@ -45,6 +54,8 @@ fn main() -> ! {
     );
 
     /* The recovery bootloader jumps with PRIMASK set. */
+    // SAFETY: clearing PRIMASK only enables interrupts; all handlers are
+    // initialized immediately below before peripherals can raise them.
     unsafe {
         cortex_m::interrupt::enable();
     }
@@ -76,6 +87,8 @@ fn main() -> ! {
 
     uart::init();
 
+    // SAFETY: called once from boot before tasks start; configures board GPIO,
+    // EXTI lines and ADC before ownership is moved into tasks.
     unsafe {
         hw::board_gpio_init();
         hw::adxl_int_init();
@@ -92,6 +105,8 @@ fn main() -> ! {
     storage::init();
     watchdog::init();
 
+    // SAFETY: these `Owned<T>` slots are written once before `start()` spawns
+    // the tasks that consume them; each task takes its slot exactly once.
     unsafe {
         SENSOR_BUS.put(SensorBus { i2c, adxl: None });
         SHELL_TX.put(tx1);

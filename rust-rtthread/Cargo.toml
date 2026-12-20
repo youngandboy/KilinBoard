@@ -6,6 +6,7 @@ members = [
     "crates/kylin-boot",
     "crates/kylin-host",
     "crates/kylin-ota",
+    "crates/kylin-fw-tests",
 ]
 
 [profile.release]

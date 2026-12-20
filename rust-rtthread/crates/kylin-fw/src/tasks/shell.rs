@@ -97,7 +97,8 @@ fn print_net_stat(tx: &mut Tx<USART1>) {
     let n = *NET_PUBLIC.lock();
     let _ = writeln!(
         tx,
-        "net stat: socket={} backoff={} ms last_error={}",
+        "net stat: link={} socket={} backoff={} ms last_error={}",
+        if n.link_up { "up" } else { "down" },
         if n.connected { "connected" } else { "closed" },
         n.backoff_ms,
         n.last_error
@@ -171,13 +172,15 @@ fn shell_beep<'a>(tx: &mut Tx<USART1>, args: &mut impl Iterator<Item = &'a str>)
     if ms == 0 || ms > 5000 {
         return;
     }
-    let _ = DESK_CMD.push(
+    if !DESK_CMD.push(
         DeskMsg {
             cmd: DeskCommand::RawBeep(ms as u16),
             reply: false,
         },
         Some(100),
-    );
+    ) {
+        let _ = writeln!(tx, "desk service busy");
+    }
 }
 
 fn shell_sensor(tx: &mut Tx<USART1>) {
@@ -221,6 +224,9 @@ fn shell_i2c<'a>(tx: &mut Tx<USART1>, args: &mut impl Iterator<Item = &'a str>) 
             if i < addrs.len() {
                 let _ = writeln!(tx, "  found 0x{:02x}", addrs[i]);
             }
+        }
+        if count == 0 {
+            let _ = writeln!(tx, "  no device");
         }
     }
 }
@@ -467,7 +473,7 @@ fn handle_command(tx: &mut Tx<USART1>, line: &str) {
         "help" => {
             let _ = writeln!(
                 tx,
-                "commands: help reboot version ps led key beep sensor i2c at24 adxl cfg net desk ota"
+                "commands: help reboot version ps led key beep sensor i2c at24 adxl cfg net desk ota wdt"
             );
         }
         "ps" => {
@@ -483,8 +489,16 @@ fn handle_command(tx: &mut Tx<USART1>, line: &str) {
                     };
                     let _ = writeln!(
                         tx,
-                        "  {:<10} prio={} base={} slice={} state={} sp=0x{:08x}",
-                        t.name, t.priority, t.base_priority, t.slice, state, t.sp
+                        "  {:<10} prio={} base={} slice={} stack_free={} used={}{} state={} sp=0x{:08x}",
+                        t.name,
+                        t.priority,
+                        t.base_priority,
+                        t.slice,
+                        t.stack_free,
+                        t.stack_used,
+                        if t.stack_overflow { " OVERFLOW" } else { "" },
+                        state,
+                        t.sp
                     );
                 }
             }
@@ -500,6 +514,15 @@ fn handle_command(tx: &mut Tx<USART1>, line: &str) {
             let raw = unsafe { hw::keys_read_mask() };
             let stable = DESK_PUBLIC.lock().keys_stable;
             let _ = writeln!(tx, "key raw=0x{:x} stable=0x{:x}", raw, stable);
+            for i in 0..4u8 {
+                let bit = 1u8 << i;
+                let _ = writeln!(
+                    tx,
+                    "  key{}: {}",
+                    i + 1,
+                    if (stable & bit) != 0 { "down" } else { "up" }
+                );
+            }
         }
         "beep" => shell_beep(tx, &mut args),
         "sensor" => shell_sensor(tx),
@@ -515,6 +538,14 @@ fn handle_command(tx: &mut Tx<USART1>, line: &str) {
                 let _ = writeln!(tx, "usage: net stat");
             }
         }
+        "wdt" => {
+            if args.next() == Some("test") {
+                crate::tasks::supervisor::set_feed_enabled(false);
+                let _ = writeln!(tx, "wdt: feed disabled, reset expected in ~5 s");
+            } else {
+                let _ = writeln!(tx, "usage: wdt test   (stop feeding IWDG, expect reset in ~5 s)");
+            }
+        }
         "desk" => shell_desk(tx, &mut args),
         "ota" => shell_ota(tx, &mut args),
         _ => {
@@ -524,7 +555,12 @@ fn handle_command(tx: &mut Tx<USART1>, line: &str) {
 }
 
 pub extern "C" fn entry(_arg: usize) -> ! {
-    let mut tx = unsafe { SHELL_TX.take() };
+    // SAFETY: shell task is the single consumer of SHELL_TX.
+    let Some(mut tx) = (unsafe { SHELL_TX.take() }) else {
+        loop {
+            cortex_m::asm::wfi();
+        }
+    };
     let mut line = String::<160>::new();
     let _ = writeln!(tx, "\r\n[rtos] kyLin-V3.1 Rust RT-Thread firmware v0.2.0");
     let _ = write!(tx, "msh > ");

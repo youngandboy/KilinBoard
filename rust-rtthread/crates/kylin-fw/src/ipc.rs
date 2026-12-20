@@ -139,6 +139,7 @@ pub enum SensorResponse {
 #[derive(Clone, Copy)]
 pub struct NetPublic {
     pub connected: bool,
+    pub link_up: bool,
     pub backoff_ms: u32,
     pub last_error: i32,
     pub connect_attempts: u32,
@@ -156,6 +157,7 @@ pub struct NetPublic {
 impl NetPublic {
     pub const EMPTY: NetPublic = NetPublic {
         connected: false,
+        link_up: false,
         backoff_ms: 1000,
         last_error: 0,
         connect_attempts: 0,

@@ -1,8 +1,18 @@
 #![no_std]
+//! Small preemptive RTOS kernel for Cortex-M3.
+//!
+//! # Invariants
+//! * Single core: scheduler/IPC metadata in `UnsafeCell` statics is mutated
+//!   only with interrupts masked (`cortex_m::interrupt::free`) or from the
+//!   SysTick/PendSV exception handlers themselves.
+//! * Task stacks are static, 8-byte aligned, and grow downward on PSP.
+//! * SysTick and PendSV share the lowest exception priority so a tick cannot
+//!   preempt a context switch in progress.
+//! * Task state is only changed by the scheduler, blocking primitives, or the
+//!   mutex ownership-transfer path while interrupts are masked.
 
 use core::arch::global_asm;
 use core::cell::UnsafeCell;
-use core::ops::{Deref, DerefMut};
 use core::ptr;
 use core::sync::atomic::{AtomicI32, AtomicU32, Ordering};
 
@@ -10,7 +20,15 @@ use cortex_m::interrupt;
 use cortex_m::peripheral::syst::SystClkSource;
 use cortex_m_rt::exception;
 
-pub const MAX_TASKS: usize = 8;
+mod mutex;
+mod sync;
+
+pub use mutex::{Mutex, MutexGuard};
+pub use sync::{EventGroup, MessageQueue, Semaphore};
+
+pub const MAX_TASKS: usize = 6;
+const STACK_GUARD_BYTES: usize = 32;
+const STACK_FILL: u8 = 0xA5;
 pub const TIME_SLICE_TICKS: u32 = 10;
 const STACK_SIZE: usize = 3072;
 const NO_TASK: i32 = -1;
@@ -62,6 +80,9 @@ pub struct TaskInfo {
     pub state: u8,
     pub slice: u32,
     pub sp: u32,
+    pub stack_used: u32,
+    pub stack_free: u32,
+    pub stack_overflow: bool,
 }
 
 impl TaskInfo {
@@ -72,6 +93,9 @@ impl TaskInfo {
         state: 0,
         slice: 0,
         sp: 0,
+        stack_used: 0,
+        stack_free: 0,
+        stack_overflow: false,
     };
 }
 
@@ -95,6 +119,10 @@ static BOOT_STACK: BootStackCell = BootStackCell(UnsafeCell::new([0; 128]));
 static TICKS: AtomicU32 = AtomicU32::new(0);
 static CURRENT: AtomicI32 = AtomicI32::new(NO_TASK);
 static NEXT_TASK: AtomicI32 = AtomicI32::new(NO_TASK);
+/// Return the task table.
+///
+/// SAFETY: callers must hold a scheduler critical section (interrupts masked)
+/// or run in a scheduler exception handler.
 fn tasks_mut() -> &'static mut [Task; MAX_TASKS] {
     unsafe { &mut *TASKS.0.get() }
 }
@@ -319,8 +347,15 @@ fn schedule() {
     }
 }
 
+/// Build the initial exception/software frame for a fresh task stack.
+///
+/// SAFETY: `slot` must be in range and unused; caller must have interrupts
+/// masked while publishing the resulting stack pointer into the TCB.
 unsafe fn init_stack(slot: usize, entry: extern "C" fn(usize) -> !, arg: usize) -> u32 {
     let base = stack_base(slot) as usize;
+    /* Fill the unused stack area with a known pattern so task_info() can
+       report high-water stack usage and detect guard-area overflow. */
+    ptr::write_bytes(base as *mut u8, STACK_FILL, STACK_SIZE);
     let mut sp = (base + STACK_SIZE) & !7usize;
     sp -= 32; /* hardware exception frame: r0-r3, r12, lr, pc, xpsr */
     let frame = sp as *mut u32;
@@ -512,6 +547,10 @@ global_asm!(
     "bx lr",
 );
 
+/// PendSV body: save the outgoing PSP and return the incoming task's PSP.
+///
+/// SAFETY: invoked only from the PendSV handler with `old_psp` pointing at the
+/// outgoing task's saved r4-r11 frame on PSP.
 #[no_mangle]
 pub unsafe extern "C" fn pendsv_switch(old_psp: u32) -> u32 {
     let mut result = old_psp;
@@ -559,6 +598,23 @@ pub fn task_info() -> [TaskInfo; MAX_TASKS] {
                 TaskState::Running => 2,
                 TaskState::Blocked => 3,
             };
+            let (stack_used, stack_free, stack_overflow) = if t.state == TaskState::Unused {
+                (0, STACK_SIZE as u32, false)
+            } else {
+                let base = stack_base(i) as *const u8;
+                let mut free = 0usize;
+                /* Stacks grow downward: untouched bytes at the low end still
+                   contain STACK_FILL. The first non-fill byte marks the deepest
+                   stack use. */
+                while free < STACK_SIZE && unsafe { *base.add(free) } == STACK_FILL {
+                    free += 1;
+                }
+                (
+                    (STACK_SIZE - free) as u32,
+                    free as u32,
+                    free < STACK_GUARD_BYTES,
+                )
+            };
             out[i] = TaskInfo {
                 name: t.name,
                 priority: t.priority,
@@ -566,6 +622,9 @@ pub fn task_info() -> [TaskInfo; MAX_TASKS] {
                 state,
                 slice: t.slice,
                 sp: t.sp,
+                stack_used,
+                stack_free,
+                stack_overflow,
             };
         }
         out
@@ -600,437 +659,5 @@ pub fn sleep_ms(ms: u32) {
             return;
         }
         block_current(0, Some(rem));
-    }
-}
-
-pub struct Semaphore {
-    count: UnsafeCell<u32>,
-}
-
-unsafe impl Sync for Semaphore {}
-
-impl Semaphore {
-    pub const fn new(count: u32) -> Self {
-        Semaphore {
-            count: UnsafeCell::new(count),
-        }
-    }
-
-    fn id(&self) -> u32 {
-        self as *const _ as u32
-    }
-
-    pub fn post(&self) {
-        interrupt::free(|_| unsafe {
-            let c = &mut *self.count.get();
-            *c = c.saturating_add(1);
-        });
-        wake_one(self.id());
-    }
-
-    pub fn take(&self, timeout_ms: Option<u32>) -> bool {
-        let deadline = timeout_ms.map(|ms| now_ms().wrapping_add(ms));
-        loop {
-            let got = interrupt::free(|_| unsafe {
-                let c = &mut *self.count.get();
-                if *c > 0 {
-                    *c -= 1;
-                    true
-                } else {
-                    false
-                }
-            });
-            if got {
-                return true;
-            }
-            let block_ms = match deadline {
-                Some(d) => {
-                    let now = now_ms();
-                    if now.wrapping_sub(d) as i32 >= 0 {
-                        return false;
-                    }
-                    Some(d.wrapping_sub(now))
-                }
-                None => None,
-            };
-            if timeout_ms.is_none() && CURRENT.load(Ordering::Relaxed) < 0 {
-                return false;
-            }
-            block_current(self.id(), block_ms);
-        }
-    }
-}
-
-struct QueueState<T: Copy, const N: usize> {
-    items: [Option<T>; N],
-    head: usize,
-    len: usize,
-}
-
-pub struct MessageQueue<T: Copy, const N: usize> {
-    state: UnsafeCell<QueueState<T, N>>,
-}
-
-unsafe impl<T: Copy, const N: usize> Sync for MessageQueue<T, N> {}
-
-impl<T: Copy, const N: usize> MessageQueue<T, N> {
-    pub const fn new() -> Self {
-        MessageQueue {
-            state: UnsafeCell::new(QueueState {
-                items: [None; N],
-                head: 0,
-                len: 0,
-            }),
-        }
-    }
-
-    fn id(&self) -> u32 {
-        self as *const _ as u32
-    }
-
-    pub fn push(&self, item: T, timeout_ms: Option<u32>) -> bool {
-        let deadline = timeout_ms.map(|ms| now_ms().wrapping_add(ms));
-        loop {
-            let pushed = interrupt::free(|_| unsafe {
-                let s = &mut *self.state.get();
-                if s.len < N {
-                    let idx = (s.head + s.len) % N;
-                    s.items[idx] = Some(item);
-                    s.len += 1;
-                    true
-                } else {
-                    false
-                }
-            });
-            if pushed {
-                wake_one(self.id());
-                return true;
-            }
-            let block_ms = match deadline {
-                Some(d) => {
-                    let now = now_ms();
-                    if now.wrapping_sub(d) as i32 >= 0 {
-                        return false;
-                    }
-                    Some(d.wrapping_sub(now))
-                }
-                None => None,
-            };
-            if timeout_ms.is_none() && CURRENT.load(Ordering::Relaxed) < 0 {
-                return false;
-            }
-            block_current(self.id(), block_ms);
-        }
-    }
-
-    pub fn pop(&self, timeout_ms: Option<u32>) -> Option<T> {
-        let deadline = timeout_ms.map(|ms| now_ms().wrapping_add(ms));
-        loop {
-            let got = interrupt::free(|_| unsafe {
-                let s = &mut *self.state.get();
-                if s.len > 0 {
-                    let idx = s.head;
-                    let item = s.items[idx].take();
-                    s.head = (s.head + 1) % N;
-                    s.len -= 1;
-                    item
-                } else {
-                    None
-                }
-            });
-            if got.is_some() {
-                wake_one(self.id());
-                return got;
-            }
-            let block_ms = match deadline {
-                Some(d) => {
-                    let now = now_ms();
-                    if now.wrapping_sub(d) as i32 >= 0 {
-                        return None;
-                    }
-                    Some(d.wrapping_sub(now))
-                }
-                None => None,
-            };
-            if timeout_ms.is_none() && CURRENT.load(Ordering::Relaxed) < 0 {
-                return None;
-            }
-            block_current(self.id(), block_ms);
-        }
-    }
-}
-
-pub struct EventGroup {
-    bits: UnsafeCell<u32>,
-}
-
-unsafe impl Sync for EventGroup {}
-
-impl EventGroup {
-    pub const fn new() -> Self {
-        EventGroup {
-            bits: UnsafeCell::new(0),
-        }
-    }
-
-    fn id(&self) -> u32 {
-        self as *const _ as u32
-    }
-
-    pub fn set(&self, mask: u32) {
-        interrupt::free(|_| unsafe {
-            let b = &mut *self.bits.get();
-            *b |= mask;
-        });
-        wake_all(self.id());
-    }
-
-    pub fn clear(&self, mask: u32) {
-        interrupt::free(|_| unsafe {
-            let b = &mut *self.bits.get();
-            *b &= !mask;
-        });
-    }
-
-    pub fn wait(&self, mask: u32, clear: bool, timeout_ms: Option<u32>) -> u32 {
-        if mask == 0 {
-            return 0;
-        }
-        let deadline = timeout_ms.map(|ms| now_ms().wrapping_add(ms));
-        loop {
-            let got = interrupt::free(|_| unsafe {
-                let b = &mut *self.bits.get();
-                if (*b & mask) == mask {
-                    let r = *b & mask;
-                    if clear {
-                        *b &= !mask;
-                    }
-                    Some(r)
-                } else {
-                    None
-                }
-            });
-            if let Some(r) = got {
-                return r;
-            }
-            let block_ms = match deadline {
-                Some(d) => {
-                    let now = now_ms();
-                    if now.wrapping_sub(d) as i32 >= 0 {
-                        return 0;
-                    }
-                    Some(d.wrapping_sub(now))
-                }
-                None => None,
-            };
-            if timeout_ms.is_none() && CURRENT.load(Ordering::Relaxed) < 0 {
-                return 0;
-            }
-            block_current(self.id(), block_ms);
-        }
-    }
-}
-
-enum LockStep {
-    Acquired,
-    Blocked,
-    Timeout,
-}
-
-pub struct Mutex<T> {
-    owner: UnsafeCell<i32>,
-    hold: UnsafeCell<u32>,
-    data: UnsafeCell<T>,
-}
-
-unsafe impl<T: Send> Sync for Mutex<T> {}
-
-impl<T> Mutex<T> {
-    pub const fn new(data: T) -> Self {
-        Mutex {
-            owner: UnsafeCell::new(NO_TASK),
-            hold: UnsafeCell::new(0),
-            data: UnsafeCell::new(data),
-        }
-    }
-
-    fn id(&self) -> u32 {
-        self as *const _ as u32
-    }
-
-    pub fn lock(&self) -> MutexGuard<'_, T> {
-        match self.lock_internal(None) {
-            Some(g) => g,
-            None => panic!("mutex lock failed"),
-        }
-    }
-
-    pub fn lock_timeout(&self, ms: u32) -> Option<MutexGuard<'_, T>> {
-        self.lock_internal(Some(ms))
-    }
-
-    fn lock_internal(&self, timeout_ms: Option<u32>) -> Option<MutexGuard<'_, T>> {
-        let id = self.id();
-        let deadline = timeout_ms.map(|ms| now_ms().wrapping_add(ms));
-        loop {
-            let step = interrupt::free(|_| unsafe {
-                let cur = CURRENT.load(Ordering::Relaxed);
-                let owner_id = if cur < 0 { PRE_SCHED_OWNER } else { cur };
-                let owner = &mut *self.owner.get();
-                let hold = &mut *self.hold.get();
-
-                if *hold == 0 {
-                    *owner = owner_id;
-                    *hold = 1;
-                    return LockStep::Acquired;
-                }
-                if *owner == owner_id {
-                    *hold = hold.saturating_add(1);
-                    return LockStep::Acquired;
-                }
-                if cur < 0 || cur as usize >= MAX_TASKS {
-                    return LockStep::Timeout;
-                }
-                if let Some(d) = deadline {
-                    if now_ms().wrapping_sub(d) as i32 >= 0 {
-                        return LockStep::Timeout;
-                    }
-                }
-
-                let ts = tasks_mut();
-                let t = &mut ts[cur as usize];
-                t.state = TaskState::Blocked;
-                t.wait_channel = id;
-                t.wait_mutex = id;
-                t.wait_owner = *owner;
-                t.wake_tick = deadline.unwrap_or(u32::MAX);
-                recompute_priorities(ts);
-                LockStep::Blocked
-            });
-
-            match step {
-                LockStep::Acquired => return Some(MutexGuard { lock: self }),
-                LockStep::Timeout => return None,
-                LockStep::Blocked => {
-                    schedule();
-                    let cur = CURRENT.load(Ordering::Relaxed);
-                    let (ours, expired) = interrupt::free(|_| unsafe {
-                        let owner = *self.owner.get();
-                        let ours = cur >= 0 && owner == cur;
-                        let mut expired = false;
-                        if !ours {
-                            expired = match deadline {
-                                Some(d) => now_ms().wrapping_sub(d) as i32 >= 0,
-                                None => false,
-                            };
-                            if expired {
-                                let ts = tasks_mut();
-                                if cur >= 0 && (cur as usize) < MAX_TASKS {
-                                    let t = &mut ts[cur as usize];
-                                    if t.wait_mutex == id {
-                                        t.wait_mutex = 0;
-                                        t.wait_owner = NO_TASK;
-                                    }
-                                    t.wait_channel = 0;
-                                    t.wake_tick = u32::MAX;
-                                }
-                                recompute_priorities(ts);
-                            }
-                        }
-                        (ours, expired)
-                    });
-                    if ours {
-                        return Some(MutexGuard { lock: self });
-                    }
-                    if expired {
-                        return None;
-                    }
-                }
-            }
-        }
-    }
-
-    fn unlock(&self) {
-        let id = self.id();
-        let released = interrupt::free(|_| unsafe {
-            let cur = CURRENT.load(Ordering::Relaxed);
-            let owner_id = if cur < 0 { PRE_SCHED_OWNER } else { cur };
-            let owner = &mut *self.owner.get();
-            let hold = &mut *self.hold.get();
-            if *owner != owner_id || *hold == 0 {
-                return false;
-            }
-            if *hold > 1 {
-                *hold -= 1;
-                return false;
-            }
-            *hold = 0;
-            if cur < 0 {
-                *owner = NO_TASK;
-                return false;
-            }
-
-            let ts = tasks_mut();
-            let mut best = NO_TASK;
-            let mut best_prio = u8::MAX;
-            for i in 0..MAX_TASKS {
-                let t = &ts[i];
-                if t.state == TaskState::Blocked
-                    && t.wait_mutex == id
-                    && (best < 0 || t.priority < best_prio)
-                {
-                    best = i as i32;
-                    best_prio = t.priority;
-                }
-            }
-            if best >= 0 {
-                *owner = best;
-                *hold = 1;
-                let w = &mut ts[best as usize];
-                w.state = TaskState::Ready;
-                w.wait_channel = 0;
-                w.wait_mutex = 0;
-                w.wait_owner = NO_TASK;
-                w.wake_tick = u32::MAX;
-                for i in 0..MAX_TASKS {
-                    if i as i32 != best {
-                        let t = &mut ts[i];
-                        if t.state == TaskState::Blocked && t.wait_mutex == id {
-                            t.wait_owner = best;
-                        }
-                    }
-                }
-            } else {
-                *owner = NO_TASK;
-            }
-            recompute_priorities(ts);
-            true
-        });
-        if released {
-            preempt_if_needed();
-        }
-    }
-}
-
-pub struct MutexGuard<'a, T> {
-    lock: &'a Mutex<T>,
-}
-
-impl<T> Deref for MutexGuard<'_, T> {
-    type Target = T;
-    fn deref(&self) -> &T {
-        unsafe { &*self.lock.data.get() }
-    }
-}
-
-impl<T> DerefMut for MutexGuard<'_, T> {
-    fn deref_mut(&mut self) -> &mut T {
-        unsafe { &mut *self.lock.data.get() }
-    }
-}
-
-impl<T> Drop for MutexGuard<'_, T> {
-    fn drop(&mut self) {
-        self.lock.unlock();
     }
 }

@@ -1,5 +1,11 @@
+//! Persistent configuration storage with CRC validation and mutex protection.
+//!
+//! SAFETY: `CONFIG` is accessed only while `STORAGE_LOCK` is held (or during
+//! single-threaded boot init). Flash raw accesses target the fixed config page
+//! at `STORAGE_BASE`; status bits are polled before/after program/erase.
+
+use core::cell::UnsafeCell;
 use core::mem::size_of;
-use core::ptr::{addr_of, addr_of_mut};
 use core::slice;
 
 use kylin_rtos::Mutex;
@@ -27,7 +33,9 @@ pub struct Config {
     pub crc: u32,
 }
 
-static mut CONFIG: Config = Config::defaults();
+struct ConfigCell(UnsafeCell<Config>);
+unsafe impl Sync for ConfigCell {}
+static CONFIG: ConfigCell = ConfigCell(UnsafeCell::new(Config::defaults()));
 static STORAGE_LOCK: Mutex<()> = Mutex::new(());
 
 impl Config {
@@ -157,13 +165,13 @@ pub fn init() {
     let _guard = STORAGE_LOCK.lock();
     let loaded = load_from_flash().unwrap_or_else(Config::defaults);
     unsafe {
-        *addr_of_mut!(CONFIG) = loaded;
+        *CONFIG.0.get() = loaded;
     }
 }
 
 pub fn get() -> Config {
     let _guard = STORAGE_LOCK.lock();
-    unsafe { *addr_of!(CONFIG) }
+    unsafe { *CONFIG.0.get() }
 }
 
 pub fn offsets() -> (i16, i16, i16) {
@@ -172,12 +180,10 @@ pub fn offsets() -> (i16, i16, i16) {
 }
 
 fn update<F: FnOnce(&mut Config)>(f: F) {
-    unsafe {
-        let cfg = &mut *addr_of_mut!(CONFIG);
-        f(cfg);
-        cfg.magic = MAGIC;
-        cfg.version = VERSION;
-    }
+    let cfg = unsafe { &mut *CONFIG.0.get() };
+    f(cfg);
+    cfg.magic = MAGIC;
+    cfg.version = VERSION;
 }
 
 pub fn save() -> bool {
@@ -190,7 +196,7 @@ pub fn save() -> bool {
     let ok = unsafe { flash_erase_page(STORAGE_BASE) && flash_program(STORAGE_BASE, bytes) };
     if ok {
         unsafe {
-            *addr_of_mut!(CONFIG) = cfg;
+            *CONFIG.0.get() = cfg;
         }
     }
     ok
@@ -200,7 +206,7 @@ pub fn reset() -> bool {
     let _guard = STORAGE_LOCK.lock();
     let d = Config::defaults();
     unsafe {
-        *addr_of_mut!(CONFIG) = d;
+        *CONFIG.0.get() = d;
     }
     save()
 }

@@ -1,10 +1,18 @@
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::ipc::*;
 use crate::watchdog;
+
+static FEED_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_feed_enabled(enabled: bool) {
+    FEED_ENABLED.store(enabled, Ordering::Release);
+}
 
 pub extern "C" fn entry(_arg: usize) -> ! {
     loop {
         let recv = HEALTH_EVENTS.wait(REQUIRED_HEALTH_MASK, true, Some(1000));
-        if recv == REQUIRED_HEALTH_MASK {
+        if recv == REQUIRED_HEALTH_MASK && FEED_ENABLED.load(Ordering::Acquire) {
             watchdog::feed();
         }
     }

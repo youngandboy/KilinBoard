@@ -15,6 +15,7 @@ fn take_sample(bus: &mut SensorBus) {
         temp = 0;
         humi = 413;
     }
+    // SAFETY: ADC1 was initialized in main and is only accessed by this task.
     let light = unsafe { sensors::light_read_mv() };
     valid |= 0x02;
 
@@ -46,7 +47,8 @@ fn handle_request(bus: &mut SensorBus, req: SensorRequest) -> SensorResponse {
             let mut temp = 0i16;
             let mut humi = 0u16;
             let ok = sensors::sht20_read(&mut bus.i2c, &mut temp, &mut humi);
-            let light = unsafe { sensors::light_read_mv() };
+            // SAFETY: ADC1 was initialized in main and is only accessed by this task.
+    let light = unsafe { sensors::light_read_mv() };
             SensorResponse::Reading {
                 ok,
                 temp_x10: temp,
@@ -54,20 +56,31 @@ fn handle_request(bus: &mut SensorBus, req: SensorRequest) -> SensorResponse {
                 light_mv: light,
             }
         }
-        SensorRequest::AdxlId => {
-            let (dev, part) = bus.adxl.as_mut().unwrap().read_id();
-            SensorResponse::AdxlId(dev, part)
-        }
-        SensorRequest::AdxlRead => match bus.adxl.as_mut().unwrap().read() {
-            Ok(xyz) => SensorResponse::AdxlRead(true, xyz.x_mg, xyz.y_mg, xyz.z_mg),
-            Err(()) => SensorResponse::AdxlRead(false, 0, 0, 0),
+        SensorRequest::AdxlId => match bus.adxl.as_mut() {
+            Some(adxl) => {
+                let (dev, part) = adxl.read_id();
+                SensorResponse::AdxlId(dev, part)
+            }
+            None => SensorResponse::AdxlId(0, 0),
         },
-        SensorRequest::AdxlCal => {
-            let (x, y, z) = bus.adxl.as_mut().unwrap().calibrate(32);
-            SensorResponse::AdxlCal(x, y, z)
-        }
+        SensorRequest::AdxlRead => match bus.adxl.as_mut() {
+            Some(adxl) => match adxl.read() {
+                Ok(xyz) => SensorResponse::AdxlRead(true, xyz.x_mg, xyz.y_mg, xyz.z_mg),
+                Err(()) => SensorResponse::AdxlRead(false, 0, 0, 0),
+            },
+            None => SensorResponse::AdxlRead(false, 0, 0, 0),
+        },
+        SensorRequest::AdxlCal => match bus.adxl.as_mut() {
+            Some(adxl) => {
+                let (x, y, z) = adxl.calibrate(32);
+                SensorResponse::AdxlCal(x, y, z)
+            }
+            None => SensorResponse::AdxlCal(0, 0, 0),
+        },
         SensorRequest::AdxlReset => {
-            bus.adxl.as_mut().unwrap().clear_calibration();
+            if let Some(adxl) = bus.adxl.as_mut() {
+                adxl.clear_calibration();
+            }
             SensorResponse::AdxlReset
         }
         SensorRequest::AdxlIrq => {
@@ -76,7 +89,10 @@ fn handle_request(bus: &mut SensorBus, req: SensorRequest) -> SensorResponse {
         }
         SensorRequest::AdxlFifo => {
             let mut samples: Vec<Xyz, 16> = Vec::new();
-            let n = bus.adxl.as_mut().unwrap().fifo_read(&mut samples);
+            let n = match bus.adxl.as_mut() {
+                Some(adxl) => adxl.fifo_read(&mut samples),
+                None => 0,
+            };
             let (first, last) = if n > 0 {
                 let a = samples[0];
                 let b = samples[n - 1];
@@ -122,7 +138,12 @@ fn handle_request(bus: &mut SensorBus, req: SensorRequest) -> SensorResponse {
 }
 
 pub extern "C" fn entry(_arg: usize) -> ! {
-    let mut bus = unsafe { SENSOR_BUS.take() };
+    // SAFETY: sensor task is the single consumer of SENSOR_BUS.
+    let Some(mut bus) = (unsafe { SENSOR_BUS.take() }) else {
+        loop {
+            cortex_m::asm::wfi();
+        }
+    };
     bus.adxl = Some(Adxl::new());
     let mut last_sample = kylin_rtos::now_ms().wrapping_sub(1000);
 

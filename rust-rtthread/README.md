@@ -46,7 +46,11 @@ as the existing Rust/C projects:
     transitive priority inheritance across nested mutex waits)
 - Built-in idle task (priority 255, selectable when all other tasks block),
   periodic tick, and diagnostic `ps` command support.
-- No heap allocation.
+- Static stack high-water tracking: every task stack is filled with a known
+  pattern at boot; `ps` reports `stack_free`, `stack_used`, and an `OVERFLOW`
+  marker when the 32-byte guard area is touched.
+- No heap allocation; task table is sized for the 6 active tasks
+  (`MAX_TASKS = 6`).
 
 ## Application tasks (`kylin-fw`)
 
@@ -80,6 +84,15 @@ cargo build -p kylin-host -p kylin-ota --release
 Build `kylin-boot` in its own invocation so workspace feature unification does
 not change its vector table. `kylin-fw` links at `0x08004000` and relies on the
 bootloader to set `VTOR`.
+
+## Host unit tests
+
+The pure firmware logic (fixed NDJSON parser/encoder, ring buffer, desk state
+machine/raw beep) is tested on the host without hardware:
+
+```bash
+cargo test -p kylin-fw-tests
+```
 
 ## Flash and run
 
@@ -122,12 +135,14 @@ desk start|pause|reset|ack|mute|beep|test
 desk test <focus_s> <break_s> <sit_s>
 ota
 ota status
+wdt test                        # stops supervisor feeding; resets in ~5 s (deliberate)
 ```
 
-`ps` prints active tasks, effective/base priorities, time slice, scheduler state
-and PSP stack pointers. The desk alert patterns are muted at boot (`mute=1`);
-`beep <ms>` and the dashboard beep button are explicit test beeps that honor
-the requested duration and sound even while desk alerts are muted.
+`ps` prints active tasks, effective/base priorities, time slice, stack free/used
+bytes (plus `OVERFLOW` if the guard is touched), scheduler state and PSP stack
+pointers. The desk alert patterns are muted at boot (`mute=1`); `beep <ms>` and
+the dashboard beep button are explicit test beeps that honor the requested
+duration and sound even while desk alerts are muted.
 
 ## Host and OTA
 

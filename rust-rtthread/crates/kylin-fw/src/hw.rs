@@ -1,3 +1,9 @@
+//! Raw-register board support for the kyLin-V3.1 STM32F103 board.
+//!
+//! SAFETY: callers must respect the single-owner task model (LEDs/keys/buzzer
+//! in desk, ADXL/ADC/SPI in sensor, ESP reset in net) and call init routines
+//! before using the corresponding pins/peripherals.
+
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering};
 use stm32f1xx_hal::pac::interrupt;

@@ -1,6 +1,7 @@
 #![no_std]
 #![no_main]
 
+use core::cell::UnsafeCell;
 use core::ptr::{read_unaligned, read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -274,21 +275,41 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-static mut PAGE_BUF: [u8; PAGE_SIZE] = [0xFF; PAGE_SIZE];
-static mut PAGE_ADDR: u32 = 0;
-static mut PAGE_USED: usize = 0;
-static mut PAGE_VALID: bool = false;
-static mut DOWNLOAD_TOTAL: u32 = 0;
+struct BootState {
+    page_buf: [u8; PAGE_SIZE],
+    page_addr: u32,
+    page_used: usize,
+    page_valid: bool,
+    download_total: u32,
+}
+
+struct BootStateCell(UnsafeCell<BootState>);
+// SAFETY: bootloader is single-threaded and no interrupt accesses BootState.
+unsafe impl Sync for BootStateCell {}
+
+static BOOT_STATE: BootStateCell = BootStateCell(UnsafeCell::new(BootState {
+    page_buf: [0xFF; PAGE_SIZE],
+    page_addr: 0,
+    page_used: 0,
+    page_valid: false,
+    download_total: 0,
+}));
+
+/// SAFETY: bootloader runs single-threaded before jumping to the app; callers
+/// must not hold another reference across a call that also uses `BOOT_STATE`.
+unsafe fn state() -> &'static mut BootState {
+    &mut *BOOT_STATE.0.get()
+}
 
 unsafe fn page_flush() -> bool {
-    if !*core::ptr::addr_of!(PAGE_VALID) {
+    let st = state();
+    if !st.page_valid {
         return true;
     }
-    let base = *core::ptr::addr_of!(PAGE_ADDR);
-    let buf = &*core::ptr::addr_of!(PAGE_BUF);
-    let ok = flash_erase_page(base) && flash_program_bytes(base, buf);
-    *core::ptr::addr_of_mut!(PAGE_VALID) = false;
-    *core::ptr::addr_of_mut!(PAGE_USED) = 0;
+    let ok = flash_erase_page(st.page_addr) && flash_program_bytes(st.page_addr, &st.page_buf);
+    let st = state();
+    st.page_valid = false;
+    st.page_used = 0;
     ok
 }
 
@@ -301,24 +322,26 @@ unsafe fn flash_write_range(base: u32, offset: u32, data: &[u8]) -> bool {
         let absolute = base + offset + index as u32;
         let current_page = absolute & !((PAGE_SIZE as u32) - 1);
         let in_page = (absolute - current_page) as usize;
-        if !*core::ptr::addr_of!(PAGE_VALID) || *core::ptr::addr_of!(PAGE_ADDR) != current_page {
+        if !state().page_valid || state().page_addr != current_page {
             if !page_flush() { return false; }
-            *core::ptr::addr_of_mut!(PAGE_ADDR) = current_page;
-            *core::ptr::addr_of_mut!(PAGE_USED) = in_page;
-            *core::ptr::addr_of_mut!(PAGE_VALID) = true;
-            let buf = &mut *core::ptr::addr_of_mut!(PAGE_BUF);
-            for b in buf.iter_mut() { *b = 0xFF; }
+            let st = state();
+            st.page_addr = current_page;
+            st.page_used = in_page;
+            st.page_valid = true;
+            for b in st.page_buf.iter_mut() { *b = 0xFF; }
         }
-        let used = *core::ptr::addr_of!(PAGE_USED);
-        let buf = &mut *core::ptr::addr_of_mut!(PAGE_BUF);
+        let used = state().page_used;
         let mut n = 0usize;
-        while index + n < data.len() && used + n < PAGE_SIZE {
-            buf[used + n] = data[index + n];
-            n += 1;
+        {
+            let st = state();
+            while index + n < data.len() && used + n < PAGE_SIZE {
+                st.page_buf[used + n] = data[index + n];
+                n += 1;
+            }
+            st.page_used = used + n;
         }
-        *core::ptr::addr_of_mut!(PAGE_USED) = used + n;
         index += n;
-        if *core::ptr::addr_of!(PAGE_USED) >= PAGE_SIZE {
+        if state().page_used >= PAGE_SIZE {
             if !page_flush() { return false; }
         }
     }
@@ -453,7 +476,7 @@ unsafe fn ym_receive(file_size: &mut u32) -> bool {
                     putc(YM_ACK);
                     if !page_flush() { return false; }
                     *file_size = total;
-                    *core::ptr::addr_of_mut!(DOWNLOAD_TOTAL) = total;
+                    state().download_total = total;
                     return true;
                 }
                 if !started {

@@ -1,4 +1,5 @@
-use core::ptr::addr_of_mut;
+use core::cell::UnsafeCell;
+
 use heapless::Vec;
 
 use stm32f1xx_hal::{i2c::I2c, pac::I2C2};
@@ -142,7 +143,9 @@ const ADXL_REG_FIFO_L: u8 = 0x0C;
 const ADXL_FILTER_2G_100HZ: u8 = 0x03;
 const ADXL_POWER_MEASURE: u8 = 0x02;
 
-static mut DMA_ZERO: [u8; 192] = [0; 192];
+struct DmaZeroCell(UnsafeCell<[u8; 192]>);
+unsafe impl Sync for DmaZeroCell {}
+static DMA_ZERO: DmaZeroCell = DmaZeroCell(UnsafeCell::new([0; 192]));
 
 unsafe fn spi_xfer(value: u8) -> u8 {
     while (rd(SPI1_SR) & 0x02) == 0 {}
@@ -345,7 +348,7 @@ impl Adxl {
         if len == 0 || len > 192 {
             return false;
         }
-        let zero = addr_of_mut!(DMA_ZERO) as u32;
+        let zero = DMA_ZERO.0.get() as u32;
         let dma_ifcr = DMA1_IFCR;
         let ch2 = DMA1_CH2;
         let ch3 = DMA1_CH3;
