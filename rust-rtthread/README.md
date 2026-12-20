@@ -109,16 +109,19 @@ cargo test -p kylin-fw-tests
 
 ### Optional on-board kernel/IPC self-test
 
-The default firmware stays at 6 task slots. A dedicated build enables five
-extra helper tasks and the `selftest` shell command (primitives, blocking queue
-stress, priority inheritance/preemption, equal-priority time slicing):
+The default firmware stays at 6 task slots. A dedicated build enables eight
+extra helper tasks, raises the selftest slot budget, and compiles the `selftest`
+shell command: primitives, blocking queue stress, priority
+inheritance/preemption, equal-priority time slicing, primitive timeouts, mutex
+timeout/priority rollback, multi-level priority-inheritance chain, and a
+non-destructive stack-guard detection roundtrip:
 
 ```bash
 cargo build --release -p kylin-fw --target thumbv7m-none-eabi --features selftest
 # flash target/thumbv7m-none-eabi/release/kylin-fw, then send: selftest
 ```
 
-Expected output: `selftest: PASS (primitives=1 ipc=1 priority_inherit=1 time_slice=1 ...)`.
+Expected output: `selftest: PASS (primitives=1 ipc=1 priority_inherit=1 time_slice=1 timeouts=1 mutex_timeout=1 pi_chain=1 guard=1 ...)`.
 
 ## Automated regression
 
@@ -138,10 +141,10 @@ without WiFi configuration.
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -HostOnly
 
 # full board regression (ST-LINK + COM3 + 115200 8N1)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000017
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000018
 
 # full board regression plus a short soak sample (optional)
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000017 -SoakMinutes 5 -SoakIntervalSeconds 10
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\regression.ps1 -ComPort COM3 -OtaVersion 0x00000018 -SoakMinutes 5 -SoakIntervalSeconds 10
 ```
 
 Useful options:
@@ -153,8 +156,20 @@ Useful options:
   / `soak-summary.txt` output.
 
 Logs and a summary are written to `logs/regression-<timestamp>/` (ignored by
-Git). The default OTA version is `0x00000017`; pass a new value for subsequent
+Git). The default OTA version is `0x00000018`; pass a new value for subsequent
 images.
+
+## OTA boot confirmation
+
+After copying a verified OTA image, the bootloader records a pending
+confirmation state and the first boot attempt in the metadata page. The app's
+supervisor clears that state only after the sensor health event is alive and no
+stack-guard overflow is present. If the app resets before confirming, the
+bootloader increments the attempt counter and retries up to 3 attempts; after
+that it enters recovery mode and waits for a fresh Ymodem image instead of
+repeatedly booting a broken app. Holding the key during a pending boot also
+forces recovery. A failed staged copy enters recovery rather than booting a
+possibly corrupted application.
 
 ## Flash and run
 

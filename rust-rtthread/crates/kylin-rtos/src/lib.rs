@@ -28,7 +28,7 @@ pub use mutex::{Mutex, MutexGuard};
 pub use sync::{EventGroup, MessageQueue, Semaphore};
 
 #[cfg(feature = "selftest")]
-pub const MAX_TASKS: usize = 12;
+pub const MAX_TASKS: usize = 15;
 #[cfg(not(feature = "selftest"))]
 pub const MAX_TASKS: usize = 6;
 const STACK_GUARD_BYTES: usize = 32;
@@ -606,23 +606,62 @@ pub fn now_ms() -> u32 {
     TICKS.load(Ordering::Relaxed)
 }
 
-/// Check whether any active task has touched its 32-byte stack guard area.
-/// The supervisor polls this and stops feeding the watchdog on overflow.
-pub fn any_stack_overflow() -> bool {
-    interrupt::free(|_| {
-        let ts = tasks_mut();
-        for i in 0..MAX_TASKS {
-            if ts[i].state != TaskState::Unused {
-                let base = stack_base(i) as *const u8;
-                for off in 0..STACK_GUARD_BYTES {
-                    // SAFETY: `base + off` is inside the static task stack.
-                    if unsafe { *base.add(off) } != STACK_FILL {
-                        return true;
-                    }
+/// Caller must hold a scheduler critical section (interrupts masked).
+fn any_stack_overflow_raw() -> bool {
+    let ts = tasks_mut();
+    for i in 0..MAX_TASKS {
+        if ts[i].state != TaskState::Unused {
+            let base = stack_base(i) as *const u8;
+            for off in 0..STACK_GUARD_BYTES {
+                // SAFETY: `base + off` is inside the static task stack.
+                if unsafe { *base.add(off) } != STACK_FILL {
+                    return true;
                 }
             }
         }
-        false
+    }
+    false
+}
+
+/// Check whether any active task has touched its 32-byte stack guard area.
+/// The supervisor polls this and stops feeding the watchdog on overflow.
+pub fn any_stack_overflow() -> bool {
+    interrupt::free(|_| any_stack_overflow_raw())
+}
+
+/// Test-only helper: briefly corrupt and restore one active task's guard byte
+/// to verify overflow detection without leaving a persistent fault flag.
+#[cfg(feature = "selftest")]
+pub fn selftest_guard_roundtrip() -> bool {
+    interrupt::free(|_| {
+        let slot = {
+            let ts = tasks_mut();
+            let mut found = None;
+            for i in 0..MAX_TASKS {
+                if ts[i].state != TaskState::Unused {
+                    found = Some(i);
+                    break;
+                }
+            }
+            found
+        };
+        let Some(slot) = slot else {
+            return false;
+        };
+        let base = stack_base(slot);
+        // SAFETY: the guard byte is inside the static stack and interrupts are
+        // masked; it is restored before this function returns.
+        unsafe {
+            let original = *base;
+            if original != STACK_FILL {
+                return false;
+            }
+            *base = original ^ 0x5A;
+            let detected = any_stack_overflow_raw();
+            *base = original;
+            let cleared = !any_stack_overflow_raw();
+            detected && cleared
+        }
     })
 }
 

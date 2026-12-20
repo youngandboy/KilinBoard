@@ -3,7 +3,7 @@ param(
     [string]$ComPort = "COM3",
     [int]$BaudRate = 115200,
     [string]$StLinkCli = "C:\Program Files (x86)\STMicroelectronics\STM32 ST-LINK Utility\ST-LINK Utility\ST-LINK_CLI.exe",
-    [string]$OtaVersion = "0x00000017",
+    [string]$OtaVersion = "0x00000018",
     [string]$TcpTestHost = "",
     [int]$TcpTestPort = 19001,
     [switch]$SkipNetTcp,
@@ -456,7 +456,7 @@ function Invoke-BoardSelftest {
         if ($full -notmatch '\[rtos\].*firmware') {
             throw "selftest: missing RTOS banner"
         }
-        if ($full -notmatch 'selftest: PASS \(primitives=1 ipc=1 priority_inherit=1 time_slice=1') {
+        if ($full -notmatch 'selftest: PASS \(primitives=1 ipc=1 priority_inherit=1 time_slice=1 timeouts=1 mutex_timeout=1 pi_chain=1 guard=1') {
             throw "selftest did not pass (see serial-selftest.log)"
         }
         $line = ($full -split "`r?`n" | Where-Object { $_ -match 'selftest: PASS' } | Select-Object -First 1)
@@ -478,6 +478,7 @@ function Invoke-BoardOta {
     }
     $image = [System.IO.File]::ReadAllBytes($OtaPath)
     $otaLog = [KylinOta]::Send($ComPort, $BaudRate, $image, 25000)
+    Start-Sleep -Milliseconds 400
     Set-Content -Path (Join-Path $LogDir "serial-ota.log") -Value $otaLog -Encoding UTF8
     if ($otaLog -notmatch '\[boot\].*copying to app') {
         throw "OTA: missing bootloader copy message (see serial-ota.log)"
@@ -677,7 +678,7 @@ function Invoke-BoardSoak {
 try {
     $verRaw = $OtaVersion.Trim()
     if ($verRaw -notmatch '^(0x)?([0-9a-fA-F]{1,8})$') {
-        throw "invalid -OtaVersion '$OtaVersion' (expected e.g. 0x00000017)"
+        throw "invalid -OtaVersion '$OtaVersion' (expected e.g. 0x00000018)"
     }
     $verHex = $Matches[2].ToLowerInvariant().PadLeft(8, '0')
     $OtaVersionArg = "0x$verHex"

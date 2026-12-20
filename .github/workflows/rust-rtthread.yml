@@ -31,6 +31,9 @@ jobs:
       - name: Clippy RTOS and firmware
         run: cargo clippy --release -p kylin-rtos -p kylin-fw --target thumbv7m-none-eabi -- -D warnings
 
+      - name: Clippy firmware selftest feature
+        run: cargo clippy --release -p kylin-fw --target thumbv7m-none-eabi --features selftest -- -D warnings
+
       - name: Clippy bootloader
         run: cargo clippy --release -p kylin-boot --target thumbv7m-none-eabi -- -D warnings
 
